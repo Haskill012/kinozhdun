@@ -675,29 +675,6 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
 
         return out_mp4
 
-    def assemble_artwork_short(self, artwork, overlay, voice, captions, duration, target):
-        """Render a vertical premiere card when the trailer is unavailable."""
-        work_dir = voice.parent
-        frames = max(1, round(duration * 30))
-        filters = (
-            "[0:v]scale=1800:3200:force_original_aspect_ratio=increase,"
-            "crop=1800:3200,zoompan=z='min(1+on*0.00016,1.12)':"
-            "x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':"
-            f"d={frames}:s=1080x1920:fps=30[art];"
-            f"[art][1:v]overlay,ass={captions.name}:fontsdir=/app/bot/assets/fonts[out]"
-        )
-        rendering = target.with_suffix(".rendering.mp4")
-        subprocess.run([
-            FFMPEG_EXE, "-hide_banner", "-loglevel", "error", "-y",
-            "-filter_complex_threads", "1", "-i", artwork.name,
-            "-i", overlay.name, "-i", voice.name, "-filter_complex", filters,
-            "-map", "[out]", "-map", "2:a", "-t", str(duration),
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "1",
-            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
-            "-movflags", "+faststart", str(rendering.resolve()),
-        ], cwd=work_dir, check=True, timeout=180)
-        rendering.replace(target)
-
     @staticmethod
     def validate_short(path: Path) -> bool:
         if not path.is_file() or path.stat().st_size < 100_000:
@@ -713,7 +690,8 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
             return False
 
     async def ensure_short_for_post(self, post: ChannelPost) -> Optional[Path]:
-        """Возвращает существующий или генерирует новый шортс для премьерного поста."""
+        """Возвращает существующий или генерирует новый шортс для премьерного поста.
+        СТРОГО: только с реальным видеорядом из трейлера (статичные картинки запрещены)."""
         if getattr(self.settings, "TELEGRAM_BOT_TOKEN", "") == "mock_token":
             return None
 
@@ -727,73 +705,89 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
             logger.info("Найден готовый шортс в кэше: %s", target_path)
             return target_path
 
-        # Если шортса нет в кэше, проверяем наличие трейлера
+        # Если шортса нет в кэше, скачиваем официальный видео-трейлер
         work_dir = self.output_root / f"gen_{post.id}"
         work_dir.mkdir(parents=True, exist_ok=True)
 
         trailer_raw = work_dir / "trailer_raw.mp4"
-        if not trailer_raw.exists():
-            trailer_target = None
+        if not trailer_raw.exists() or trailer_raw.stat().st_size < 100_000:
+            trailer_targets = []
             if post.trailer_url:
                 t_str = post.trailer_url.strip()
                 if t_str.startswith("http"):
-                    trailer_target = t_str
+                    trailer_targets.append(t_str)
                 elif len(t_str) == 11 and " " not in t_str:
-                    trailer_target = f"https://www.youtube.com/watch?v={t_str}"
+                    trailer_targets.append(f"https://www.youtube.com/watch?v={t_str}")
 
-            if not trailer_target:
-                trailer_target = f"ytsearch1:{post.title} трейлер официальный на русском"
+            trailer_targets.append(f"ytsearch1:{post.title} трейлер официальный на русском")
+            trailer_targets.append(f"vksearch:{post.title} трейлер официальный на русском")
+            trailer_targets.append(f"rutubesearch:{post.title} трейлер")
 
-            logger.info("Скачивание трейлера для поста #%s: %s", post.id, trailer_target)
-            try:
-                import yt_dlp
+            vpn_source = os.getenv("SHORTS_YOUTUBE_SOURCE")
+            if not vpn_source:
+                try:
+                    res = subprocess.run(["ip", "-4", "addr", "show", "awg0"], capture_output=True, text=True)
+                    m = re.search(r"inet\s+([0-9.]+)", res.stdout)
+                    if m:
+                        vpn_source = m.group(1)
+                except Exception:
+                    pass
+
+            import yt_dlp
+            downloaded = False
+            for target in trailer_targets:
+                logger.info("Скачивание трейлера для поста #%s: %s", post.id, target)
                 ydl_opts = {
-                    "format": "best[ext=mp4][height<=720]/bestvideo[ext=mp4][height<=720]+bestaudio[ext=m4a]/best[height<=720]",
+                    "format": "best[ext=mp4][height<=720]/bestvideo[ext=mp4][height<=720]+bestaudio[ext=m4a]/best[height<=720]/best",
                     "ffmpeg_location": FFMPEG_EXE,
                     "noprogress": True,
                     "outtmpl": str(trailer_raw),
                     "merge_output_format": "mp4",
                     "quiet": True,
                     "noplaylist": True,
-                    "socket_timeout": 6,
-                    "retries": 0,
-                    "extractor_retries": 0,
+                    "socket_timeout": 15,
+                    "retries": 1,
+                    "extractor_retries": 1,
                 }
-                hostname = (urllib.parse.urlsplit(trailer_target).hostname or "").lower()
+                hostname = (urllib.parse.urlsplit(target).hostname or "").lower()
                 is_youtube = (
-                    trailer_target.startswith("ytsearch")
+                    target.startswith("ytsearch")
                     or hostname in {"youtube.com", "youtu.be", "youtube-nocookie.com"}
                     or hostname.endswith((".youtube.com", ".youtu.be", ".youtube-nocookie.com"))
                 )
-                if is_youtube:
-                    vpn_source = os.getenv("SHORTS_YOUTUBE_SOURCE")
-                    if vpn_source:
-                        ydl_opts["source_address"] = vpn_source
-                    if shutil.which("node"):
-                        ydl_opts["js_runtimes"] = {"node": {}}
+                if is_youtube and vpn_source:
+                    ydl_opts["source_address"] = vpn_source
+                    ydl_opts["force_ipv4"] = True
 
-                def download():
-                    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                        ydl.download([trailer_target])
+                try:
+                    def download():
+                        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                            ydl.download([target])
 
-                await asyncio.to_thread(download)
-            except Exception as e:
-                logger.warning("Не удалось скачать трейлер через yt-dlp (%s)", type(e).__name__)
+                    await asyncio.to_thread(download)
+                    if trailer_raw.exists() and trailer_raw.stat().st_size >= 100_000:
+                        downloaded = True
+                        break
+                except Exception as e:
+                    logger.warning("Не удалось скачать трейлер «%s» (%s)", target, type(e).__name__)
 
-        artwork = None
-        if not trailer_raw.exists() or trailer_raw.stat().st_size < 100_000:
-            poster = post.poster_path or ""
-            url = poster if poster.startswith("https://") else f"{self.settings.TMDB_IMAGE_BASE_URL.rstrip('/')}/{poster.lstrip('/')}"
-            if not poster or urllib.parse.urlsplit(url).hostname != "image.tmdb.org":
-                logger.warning("Для поста #%s нет доступного трейлера или постера TMDB", post.id)
+            if not downloaded or not trailer_raw.exists() or trailer_raw.stat().st_size < 100_000:
+                logger.warning(
+                    "Для поста #%s нет доступного видео-трейлера. "
+                    "Генерация шортса отменена: ролики должны быть ТОЛЬКО с реальным видеорядом (статичные картинки строго запрещены)",
+                    post.id,
+                )
                 return None
-            artwork = work_dir / "premiere_artwork.jpg"
-            with urllib.request.urlopen(url, timeout=12) as response:
-                with artwork.open("wb") as image_file:
-                    shutil.copyfileobj(response, image_file)
-            with Image.open(artwork) as image:
-                image.verify()
-            logger.info("Для поста #%s используем постер TMDB", post.id)
+
+        # Проверяем валидность и длительность скачанного видеофайла
+        trailer_dur = self.get_media_duration(trailer_raw)
+        if trailer_dur < 5.0:
+            logger.warning(
+                "Для поста #%s скачанный видео-трейлер слишком короткий или невалидный (%.1f с). "
+                "Генерация шортса отменена: ролики должны быть только с полноценным видеорядом",
+                post.id, trailer_dur,
+            )
+            return None
 
         # Определяем тип бейджа
         if post.media_type == "tv":
@@ -805,7 +799,7 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
         meta_date = format_date_ru(post.air_date) if post.air_date else "СКОРО"
         meta_platform = post.network or "В КИНО"
         meta_str = f"{meta_platform.upper()} • {meta_date.upper()}"
-        source_str = "Изображение: TMDB" if artwork else f"Кадры и звук: официальный промо-трейлер {post.network or ''}".strip()
+        source_str = f"Кадры и звук: официальный промо-трейлер {post.network or ''}".strip()
 
         # Оверлей
         overlay_path = work_dir / "brand_overlay.png"
@@ -915,10 +909,7 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
 
         staged_path = work_dir / "export.partial.mp4"
         logger.info("Монтаж и композитинг шортса для поста #%s...", post.id)
-        if artwork:
-            await asyncio.to_thread(self.assemble_artwork_short, artwork, overlay_path, voice_wav, ass_path, dur, staged_path)
-        else:
-            await asyncio.to_thread(self.assemble_short_video, trailer_raw, overlay_path, voice_wav, ass_path, shots, dur, staged_path)
+        await asyncio.to_thread(self.assemble_short_video, trailer_raw, overlay_path, voice_wav, ass_path, shots, dur, staged_path)
         if not await asyncio.to_thread(self.validate_short, staged_path):
             logger.error("Экспорт шортса #%s не прошёл проверку", post.id)
             return None
