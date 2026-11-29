@@ -112,6 +112,7 @@ async def instagram_feed_job(bot, session_factory, settings, tmdb_client, weekly
     needed = 5 if weekly else 1
     end = today + timedelta(days=6)
     used = set() if weekly else publisher.used_feed_items((today - timedelta(days=14)).isoformat())
+    prefer_tmdb = settings.INSTAGRAM_FEED_USE_TMDB_IMAGES
     image_dir = _data_dir() / "instagram_feed_tmp"
     image_dir.mkdir(parents=True, exist_ok=True)
     _cleanup_old_reels(image_dir, max_age_sec=86400, pattern="*.jpg")
@@ -124,23 +125,26 @@ async def instagram_feed_job(bot, session_factory, settings, tmdb_client, weekly
             item_key = f"{item['media_type']}:{item['tmdb_id']}"
             if item_key in used:
                 continue
-            name = f"{secrets.token_hex(16)}.jpg"
-            try:
-                async with session.get(prefix + item["poster_path"].lstrip("/")) as response:
-                    response.raise_for_status()
-                    data = bytearray()
-                    async for chunk in response.content.iter_chunked(65536):
-                        data.extend(chunk)
-                        if len(data) > 8 * 1024 * 1024:
-                            raise ValueError("poster is too large")
-                tag = clean_text(item["tag"], 60)
-                subtitle = f"{tag.capitalize()} · {item['date_str']}"
-                await asyncio.to_thread(render_card, bytes(data), item["title"], subtitle, image_dir / name)
-            except (aiohttp.ClientError, TimeoutError, ValueError, OSError):
-                logger.warning("Instagram feed: could not prepare poster for %s", item_key)
-                continue
+            tag = clean_text(item["tag"], 60)
+            subtitle = f"{tag.capitalize()} · {item['date_str']}"
+            url = f"https://image.tmdb.org/t/p/w780{item['poster_path']}"
+            if not prefer_tmdb:
+                name = f"{secrets.token_hex(16)}.jpg"
+                try:
+                    async with session.get(prefix + item["poster_path"].lstrip("/")) as response:
+                        response.raise_for_status()
+                        data = bytearray()
+                        async for chunk in response.content.iter_chunked(65536):
+                            data.extend(chunk)
+                            if len(data) > 8 * 1024 * 1024:
+                                raise ValueError("poster is too large")
+                    await asyncio.to_thread(render_card, bytes(data), item["title"], subtitle, image_dir / name)
+                except (aiohttp.ClientError, TimeoutError, ValueError, OSError):
+                    logger.warning("Instagram feed: could not prepare poster for %s", item_key)
+                    continue
+                url = f"{base}/media/instagram-feed/{name}"
             items.append(f"«{clean_text(item['title'], 160)}» — {subtitle}")
-            urls.append(f"{base}/media/instagram-feed/{name}")
+            urls.append(url)
             if len(urls) == needed:
                 break
     if len(urls) < needed:
