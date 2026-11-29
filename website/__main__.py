@@ -29,12 +29,25 @@ def configuration():
     channel = os.getenv("TELEGRAM_CHANNEL_ID", "").lstrip("@")
     channel_url = os.getenv("SITE_CHANNEL_URL", "") or ("https://t.me/" + channel if channel and not channel.startswith("-100") else "https://t.me/kinojdun_channel")
     database = os.getenv("DATABASE_URL", "sqlite+aiosqlite:///./data/kinozhdun.db")
+    vk_channel = os.getenv("VK_CHANNEL_URL", "").strip() or os.getenv("VK_COMMUNITY_URL", "").strip()
+    if not vk_channel:
+        vk_group_id = os.getenv("VK_GROUP_ID", "").strip()
+        vk_channel = f"https://vk.ru/club{vk_group_id.lstrip('-')}" if vk_group_id else "https://vk.ru/club242059739"
+    dzen_channel = os.getenv("DZEN_CHANNEL_URL", "").strip() or "https://dzen.ru/id/6ac51db3089f1b4285477e70"
+    max_channel = os.getenv("MAX_CHANNEL_URL", "").strip() or "https://max.ru/channel_kinojdun"
+    youtube_channel = os.getenv("YOUTUBE_CHANNEL_URL", "https://youtube.com/@kinojdun").strip()
+    instagram_channel = os.getenv("INSTAGRAM_CHANNEL_URL", "https://instagram.com/kinojdun").strip()
     return {"port": port, "host": os.getenv("SITE_HOST", "127.0.0.1"), "base_url": base,
             "public": os.getenv("SITE_PUBLIC", "false").lower() == "true",
             "bot_url": "https://t.me/" + os.getenv("BOT_USERNAME", "kinojdun_bot").lstrip("@"),
             "max_bot_url": os.getenv("MAX_BOT_URL", "").strip() or ("https://max.ru/" + os.getenv("MAX_BOT_USERNAME", "id5001170357_1_bot").lstrip("@")),
             "vk_bot_url": os.getenv("VK_BOT_URL", "https://vk.me/club242087163").strip(),
             "channel_url": channel_url,
+            "vk_channel_url": vk_channel,
+            "dzen_channel_url": dzen_channel,
+            "max_channel_url": max_channel,
+            "youtube_channel_url": youtube_channel,
+            "instagram_channel_url": instagram_channel,
             "database": os.getenv("SITE_DATABASE_PATH", str(ROOT / "data" / "website.db")),
             "bot_database": str(ROOT / database.removeprefix("sqlite+aiosqlite:///")) if database.startswith("sqlite+aiosqlite:///") else None,
             "api_key": os.getenv("TMDB_API_KEY", ""),
