@@ -162,7 +162,7 @@ def assemble_short(trailer_path, trailer_audio_path, overlay_path, ass_path, voi
         if has_separate_audio:
             vf = (
                 f"[0:v]crop=1280:536:0:92,split[b][f];"
-                f"[b]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,gblur=sigma=30,eq=brightness=-0.28[bg];"
+                f"[b]scale=108:192:force_original_aspect_ratio=increase,crop=108:192,boxblur=5:5,scale=1080:1920,eq=brightness=-0.28[bg];"
                 f"[f]crop=640:536:{x}:0,scale=1080:904,setsar=1[fg];"
                 f"[bg][fg]overlay=0:320[v];"
                 f"[v][2:v]overlay=0:0,format=yuv420p[out]"
@@ -182,7 +182,7 @@ def assemble_short(trailer_path, trailer_audio_path, overlay_path, ass_path, voi
         else:
             vf = (
                 f"[0:v]crop=1280:536:0:92,split[b][f];"
-                f"[b]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,gblur=sigma=30,eq=brightness=-0.28[bg];"
+                f"[b]scale=108:192:force_original_aspect_ratio=increase,crop=108:192,boxblur=5:5,scale=1080:1920,eq=brightness=-0.28[bg];"
                 f"[f]crop=640:536:{x}:0,scale=1080:904,setsar=1[fg];"
                 f"[bg][fg]overlay=0:320[v];"
                 f"[v][1:v]overlay=0:0,format=yuv420p[out]"
