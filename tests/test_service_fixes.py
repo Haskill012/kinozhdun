@@ -122,6 +122,29 @@ class ServiceRegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await publisher.publish_post_by_id(ident))
         self.assertEqual(self.bot.send_message.await_count,1)
 
+    async def test_telegram_failure_still_distributes_a_ready_short_once(self):
+        async with self.factory() as session:
+            post = await Repository(session).create_channel_post(
+                "Test", "failed-short", "premiere", tmdb_id=42, media_type="movie",
+                post_type="premiere", post_text="Test", status="pending",
+            )
+            await session.commit()
+            ident = post.id
+        publisher = ChannelPublisher(self.factory, self.settings, self.bot)
+        publisher._send_post_to_telegram = AsyncMock(side_effect=RuntimeError("Transport interrupted"))
+        shorts = MagicMock()
+        shorts.is_premiere_event.return_value = True
+        shorts.ensure_short_for_post = AsyncMock(return_value=Path("ready.mp4"))
+        shorts.distribute_all_channels = AsyncMock(return_value={"instagram_media_id": "123"})
+        with patch("bot.services.shorts_publisher.ShortsPublisher", return_value=shorts):
+            self.assertFalse(await publisher.publish_post_by_id(ident))
+            self.assertFalse(await publisher.publish_post_by_id(ident))
+        publisher._send_post_to_telegram.assert_awaited_once()
+        shorts.distribute_all_channels.assert_awaited_once()
+        args = shorts.distribute_all_channels.await_args.args
+        self.assertEqual(args[1], Path("ready.mp4"))
+        self.assertEqual(args[0].status, "failed")
+
     async def test_channel_filter_matches_site_and_keeps_anime(self):
         target=date.today()
         local=dict(title='Локальный фильм',overview='Описание',original_language='ja',production_countries=[{'iso_3166_1':'JP'}],vote_count=12,vote_average=6.5,popularity=16,release_date=target.isoformat())

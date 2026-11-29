@@ -316,6 +316,7 @@ class ChannelPublisher:
                     supports_streaming=True,
                     width=1080,
                     height=1920,
+                    request_timeout=180,
                 )
                 return msg.message_id
             except Exception as e:
@@ -573,6 +574,7 @@ class ChannelPublisher:
                 logger.error("Пост #%s пропущен: проверенный видеофайл отсутствует.", post_id)
                 return False
 
+            telegram_confirmed = False
             try:
                 message_id = await self._send_post_to_telegram(
                     chat_id=self.settings.TELEGRAM_CHANNEL_ID,
@@ -584,36 +586,35 @@ class ChannelPublisher:
                 )
                 await repo.mark_channel_post_published(post.id, message_id)
                 await session.commit()
-
-                # Мультиплатформенная публикация шортса (VK Stories, VK Wall, MAX Messenger)
-                if shorts_pub and video_path:
-                    try:
-                        delivery = await shorts_pub.distribute_all_channels(post, video_path)
-                        logger.info(
-                            "Результаты отправки шортса #%s: %s",
-                            post.id,
-                            {channel: bool(receipt) for channel, receipt in delivery.items()},
-                        )
-                    except Exception as dist_err:
-                        logger.warning("Ошибка дистрибуции шортса по внешним каналам: %s", dist_err)
-                if getattr(self.settings, "DZEN_POSTING_ENABLED", False) and self.settings.DZEN_SYNC_MODE == "telegram_sync":
-                    try:
-                        from bot.services.dzen_delivery import DzenPublisher
-                        await DzenPublisher(self.session_factory, self.settings).observe_channel_post(post, message_id, repo)
-                        await session.commit()
-                    except Exception as sync_error:
-                        await session.rollback()
-                        logger.warning("Telegram sent, but sync journal failed: %s", type(sync_error).__name__)
-
-                logger.info(f"Админ одобрил и опубликовал пост «{post.title}» (#{post.id}) в канал.")
-                return True
+                telegram_confirmed = True
+                logger.info("Telegram подтвердил пост #%s «%s».", post.id, post.title)
             except Exception as e:
                 # Transport failures may occur after delivery; do not auto-retry.
                 await session.rollback()
                 await repo.update_channel_post_status(post_id, 'failed')
                 await session.commit()
-                logger.error(f"Ошибка публикации одобренного поста #{post_id}: {e}", exc_info=True)
-                return False
+                logger.error("Telegram не подтвердил пост #%s: %s", post_id, e, exc_info=True)
+
+            if shorts_pub and video_path:
+                try:
+                    if not telegram_confirmed:
+                        await session.refresh(post)
+                    delivery = await shorts_pub.distribute_all_channels(post, video_path)
+                    logger.info("Результаты отправки шортса #%s: %s", post_id,
+                                {channel: bool(receipt) for channel, receipt in delivery.items()})
+                except Exception as dist_err:
+                    logger.warning("Ошибка дистрибуции шортса #%s: %s", post_id, dist_err)
+
+            if (telegram_confirmed and getattr(self.settings, "DZEN_POSTING_ENABLED", False)
+                    and self.settings.DZEN_SYNC_MODE == "telegram_sync"):
+                try:
+                    from bot.services.dzen_delivery import DzenPublisher
+                    await DzenPublisher(self.session_factory, self.settings).observe_channel_post(post, message_id, repo)
+                    await session.commit()
+                except Exception as sync_error:
+                    await session.rollback()
+                    logger.warning("Telegram sent, but sync journal failed: %s", type(sync_error).__name__)
+            return telegram_confirmed
 
     async def publish_pending_queue(self) -> int:
         """Периодическая досылка отложенных постов с соблюдением интервала антиспама."""
