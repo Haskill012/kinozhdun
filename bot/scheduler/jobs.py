@@ -571,6 +571,23 @@ def setup_scheduler(
             replace_existing=True,
         )
 
+    if settings.INSTAGRAM_POSTING_ENABLED and settings.INSTAGRAM_FEED_ENABLED:
+        from bot.services.instagram_feed import instagram_feed_job
+
+        # Later hours retry the same dated slot if Meta or the catalogue was unavailable.
+        for weekly, days, hours, minute in (
+            (True, "mon", "12-17", 0),
+            (False, "tue,fri", "18-22", 30),
+        ):
+            scheduler.add_job(
+                instagram_feed_job, "cron", day_of_week=days, hour=hours, minute=minute,
+                coalesce=True, max_instances=1, misfire_grace_time=900,
+                kwargs={"bot": bot, "session_factory": session_factory, "settings": settings,
+                        "tmdb_client": tmdb_client, "weekly": weekly},
+                id="instagram_weekly_carousel" if weekly else "instagram_premiere_poster",
+                replace_existing=True,
+            )
+
     # Синхронизация статистики Instagram Reels через AWG VPN (каждые 10 мин)
     async def sync_instagram_stats_job(settings: Settings) -> None:
         from bot.services.social_stats_sync import sync_instagram_stats

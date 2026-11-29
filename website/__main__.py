@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 from pathlib import Path
 from urllib.parse import urlparse
 from xml.sax.saxutils import escape as xml_escape
@@ -323,6 +324,17 @@ def create_app(config=None):
         return web.FileResponse(target, headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex"})
 
     app.router.add_get('/media/reels/{name}', reels_media)
+
+    async def instagram_feed_media(request):
+        name = request.match_info["name"]
+        if not re.fullmatch(r"[a-f0-9]{32}\.jpg", name):
+            raise web.HTTPNotFound()
+        target = Path(config["database"]).parent / "instagram_feed_tmp" / name
+        if not target.is_file():
+            raise web.HTTPNotFound()
+        return web.FileResponse(target, headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex"})
+
+    app.router.add_get('/media/instagram-feed/{name}', instagram_feed_media)
 
     async def tiktok_callback(request):
         import html as _html

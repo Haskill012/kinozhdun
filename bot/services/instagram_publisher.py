@@ -134,9 +134,9 @@ def _should_refresh_token() -> bool:
         conn.close()
 
 
-def _cleanup_old_reels(reels_dir: Path, max_age_sec: int = 7200) -> None:
+def _cleanup_old_reels(reels_dir: Path, max_age_sec: int = 7200, pattern: str = "*.mp4") -> None:
     now = time.time()
-    for p in reels_dir.glob("*.mp4"):
+    for p in reels_dir.glob(pattern):
         try:
             if now - p.stat().st_mtime > max_age_sec:
                 p.unlink(missing_ok=True)
@@ -374,3 +374,93 @@ class InstagramPublisher:
             normalized_dir.cleanup()
             if tmp_path is not None:
                 tmp_path.unlink(missing_ok=True)
+
+    def feed_state(self, slot: str, container: str = "", item: str = "", done: bool = False):
+        with sqlite3.connect(_state_db_path()) as conn:
+            conn.execute("""CREATE TABLE IF NOT EXISTS instagram_feed (
+                account TEXT, slot TEXT, container TEXT NOT NULL, item TEXT NOT NULL,
+                done INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (account, slot)
+            )""")
+            key = (self.ig_user_id, slot)
+            if container:
+                conn.execute("INSERT OR IGNORE INTO instagram_feed VALUES (?, ?, ?, ?, 0)",
+                             (*key, container, item))
+            if done:
+                conn.execute("UPDATE instagram_feed SET done = 1 WHERE account = ? AND slot = ?", key)
+            return conn.execute(
+                "SELECT container, item, done FROM instagram_feed WHERE account = ? AND slot = ?", key
+            ).fetchone()
+
+    def used_feed_items(self, since: str) -> set[str]:
+        self.feed_state(since)
+        with sqlite3.connect(_state_db_path()) as conn:
+            return {row[0] for row in conn.execute(
+                "SELECT item FROM instagram_feed WHERE account = ? AND slot >= ? AND item <> ''",
+                (self.ig_user_id, since),
+            )}
+
+    async def publish_feed(self, slot: str, urls: list[str], caption: str, item: str = "") -> None:
+        state = self.feed_state(slot)
+        if state and state[2]:
+            return
+        if not state and not 1 <= len(urls) <= 10:
+            raise ValueError("Instagram feed requires 1–10 images")
+
+        token = _load_effective_token(self.env_token)
+        base = f"{self._api_host(token)}/{self.api_version}"
+        account_url = f"{base}/{self.ig_user_id}"
+        timeout = aiohttp.ClientTimeout(total=35)
+
+        async with aiohttp.ClientSession(connector=self._connector(), timeout=timeout) as session:
+            token = await self._maybe_refresh_token(session, token)
+
+            async def call(method, url, fields):
+                params = {**fields, "access_token": token}
+                arguments = {"params": params} if method == "GET" else {"data": params}
+                async with session.request(method, url, **arguments) as response:
+                    data = await response.json(content_type=None)
+                    if response.status >= 400 or data.get("error"):
+                        code = (data.get("error") or {}).get("code")
+                        raise RuntimeError(f"Instagram feed API: HTTP {response.status}, code={code}")
+                    return data
+
+            async def status(container_id):
+                return (await call("GET", f"{base}/{container_id}", {"fields": "status_code"})).get("status_code")
+
+            async def wait_ready(container_id):
+                for attempt in range(12):
+                    code = await status(container_id)
+                    if code in ("FINISHED", "PUBLISHED"):
+                        return code
+                    if code in ("ERROR", "EXPIRED"):
+                        raise RuntimeError(f"Instagram feed container: {code}")
+                    if attempt < 11:
+                        await asyncio.sleep(5)
+                raise RuntimeError("Instagram feed container processing timed out")
+
+            if not state:
+                if len(urls) == 1:
+                    payload = {"image_url": urls[0], "caption": caption}
+                else:
+                    children = []
+                    for url in urls:
+                        child = (await call("POST", f"{account_url}/media",
+                                            {"image_url": url, "is_carousel_item": "true"}))["id"]
+                        await wait_ready(child)
+                        children.append(child)
+                    payload = {"media_type": "CAROUSEL", "children": ",".join(children), "caption": caption}
+                container = (await call("POST", f"{account_url}/media", payload))["id"]
+                await wait_ready(container)
+                # Record the ready container before the request that can create a public post.
+                state = self.feed_state(slot, container, item)
+
+            container, _, done = state
+            if done:
+                return
+            code = await wait_ready(container)
+            if code != "PUBLISHED":
+                result = await call("POST", f"{account_url}/media_publish", {"creation_id": container})
+                if not result.get("id"):
+                    raise RuntimeError("Instagram feed did not return a published media ID")
+                logger.info("Instagram feed published: slot=%s media_id=%s", slot, result["id"])
+            self.feed_state(slot, done=True)
