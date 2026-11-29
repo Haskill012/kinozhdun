@@ -20,6 +20,26 @@ from bot.utils.formatting import format_date_ru
 logger = logging.getLogger(__name__)
 FONTS = Path(__file__).resolve().parents[1] / "assets" / "fonts"
 POSTER_PATH = re.compile(r"/[A-Za-z0-9]+\.jpg")
+TMDB_IMAGES = "https://image.tmdb.org/t/p/w780"
+
+
+def synopsis_excerpt(raw: str | None, weekly: bool) -> str:
+    text = clean_text(raw, 1200)
+    sentences = re.split(r"(?<=[.!?…])\s+(?=[«„“А-ЯЁA-Z0-9])", text)
+    excerpt = " ".join(sentences[:1 if weekly else 2])
+    return clean_text(excerpt, 220 if weekly else 420)
+
+
+def frame_urls(backdrops: list[dict], poster: str) -> list[str]:
+    paths = dict.fromkeys(
+        image["file_path"] for image in backdrops
+        if POSTER_PATH.fullmatch(image.get("file_path") or "")
+        and image["file_path"] != poster
+        and not image.get("iso_639_1")
+        and (image.get("width") or 0) >= 780
+        and 1.55 <= (image.get("aspect_ratio") or 0) <= 1.91
+    )
+    return [TMDB_IMAGES + path for path in list(paths)[:3]]
 
 
 def render_card(source: bytes, title: str, subtitle: str, output: Path) -> None:
@@ -108,6 +128,9 @@ async def instagram_feed_job(bot, session_factory, settings, tmdb_client, weekly
         if not state[2]:
             await publisher.publish_feed(slot, [], "")
         return
+    if tmdb_client is None:
+        logger.warning("Instagram feed: TMDB is unavailable for synopses and frames")
+        return
 
     needed = 5 if weekly else 1
     end = today + timedelta(days=6)
@@ -119,15 +142,26 @@ async def instagram_feed_job(bot, session_factory, settings, tmdb_client, weekly
     base = settings.SITE_BASE_URL.rstrip("/")
     prefix = f"{settings.TMDB_IMAGE_BASE_URL.rstrip('/')}/"
     items, urls = [], []
+    frames = []
     item_key = ""
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
         async for item in candidates(bot, session_factory, settings, tmdb_client, today, end):
             item_key = f"{item['media_type']}:{item['tmdb_id']}"
             if item_key in used:
                 continue
+            media, ident = item["media_type"], item["tmdb_id"]
+            details = await (tmdb_client.get_movie_details(ident) if media == "movie"
+                             else tmdb_client.get_tv_details(ident))
+            synopsis = synopsis_excerpt(details.get("overview"), weekly)
+            if not synopsis:
+                continue
+            if not weekly:
+                frames = frame_urls(await tmdb_client.get_title_backdrops(media, ident), item["poster_path"])
+                if len(frames) < 2:
+                    continue
             tag = clean_text(item["tag"], 60)
             subtitle = f"{tag.capitalize()} · {item['date_str']}"
-            url = f"https://image.tmdb.org/t/p/w780{item['poster_path']}"
+            url = TMDB_IMAGES + item["poster_path"]
             if not prefer_tmdb:
                 name = f"{secrets.token_hex(16)}.jpg"
                 try:
@@ -143,7 +177,9 @@ async def instagram_feed_job(bot, session_factory, settings, tmdb_client, weekly
                     logger.warning("Instagram feed: could not prepare poster for %s", item_key)
                     continue
                 url = f"{base}/media/instagram-feed/{name}"
-            items.append(f"«{clean_text(item['title'], 160)}» — {subtitle}")
+            title = clean_text(item["title"], 85 if weekly else 160)
+            label = f"«{title}» — {subtitle}"
+            items.append(f"{label}\n{synopsis}")
             urls.append(url)
             if len(urls) == needed:
                 break
@@ -152,8 +188,8 @@ async def instagram_feed_job(bot, session_factory, settings, tmdb_client, weekly
         return
     heading = (
         f"5 премьер недели · {format_date_ru(today)} — {format_date_ru(end)}"
-        if weekly else "Премьера недели"
+        if weekly else ""
     )
-    caption = "\n\n".join((heading, "\n".join(items), "Даты по TMDB. Больше премьер — в календаре КиноЖдуна.",
-                              "#КиноЖдун #Премьеры #Кино #Сериалы"))
-    await publisher.publish_feed(slot, urls, caption, "" if weekly else item_key)
+    caption = "\n\n".join(filter(None, (heading, *items, "Даты и материалы — TMDB.",
+                                          "#КиноЖдун #Премьеры #Кино #Сериалы")))
+    await publisher.publish_feed(slot, urls + frames, caption, "" if weekly else item_key)

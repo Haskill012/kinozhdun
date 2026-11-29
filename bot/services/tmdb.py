@@ -271,6 +271,13 @@ class TMDBClient:
 
         return None
 
+    async def get_title_backdrops(self, media_type: str, tmdb_id: int) -> list[dict[str, Any]]:
+        """Return text-free landscape artwork for a movie or series."""
+        if media_type not in ("movie", "tv"):
+            raise ValueError("Expected a movie or TV series")
+        data = await self._get(f"/{media_type}/{tmdb_id}/images", {"include_image_language": "null"})
+        return data.get("backdrops") or []
+
     async def get_upcoming_movies(self, page: int = 1) -> list[dict[str, Any]]:
         """Получает список предстоящих релизов фильмов из TMDB."""
         data = await self._get("/movie/upcoming", {"page": page})

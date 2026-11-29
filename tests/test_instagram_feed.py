@@ -11,7 +11,26 @@ from PIL import Image
 from bot.config import Settings
 from bot.scheduler.jobs import setup_scheduler
 from bot.services import instagram_publisher as module
-from bot.services.instagram_feed import render_card
+from bot.services.instagram_feed import frame_urls, render_card, synopsis_excerpt
+
+
+def test_premiere_caption_uses_the_opening_of_the_synopsis():
+    overview = "<p>Героиня возвращается домой. Там она получает письмо. Дальше раскрывается финал.</p>"
+    assert synopsis_excerpt(overview, weekly=True) == "Героиня возвращается домой."
+    assert synopsis_excerpt(overview, weekly=False) == "Героиня возвращается домой. Там она получает письмо."
+    assert synopsis_excerpt("  ", weekly=False) == ""
+
+
+def test_premiere_frames_exclude_text_artwork_and_duplicates():
+    def picture(path, **extra):
+        return {"file_path": path, "width": 1920, "aspect_ratio": 1.778, **extra}
+
+    media = [picture("/poster.jpg"), picture("/frame1.jpg"), picture("/frame1.jpg"),
+             picture("/promo.jpg", iso_639_1="en"), picture("/frame2.jpg"), picture("/frame3.jpg"),
+             picture("/frame4.jpg")]
+    assert [url.rsplit("/", 1)[-1] for url in frame_urls(media, "/poster.jpg")] == [
+        "frame1.jpg", "frame2.jpg", "frame3.jpg"
+    ]
 
 
 def test_feed_schedule_uses_moscow_time():
