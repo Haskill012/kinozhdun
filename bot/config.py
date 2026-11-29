@@ -2,7 +2,18 @@
 
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from dotenv import load_dotenv
+
+
+def _instagram_dm_token() -> str:
+    token_file = os.getenv("INSTAGRAM_DM_PAGE_TOKEN_FILE", "").strip()
+    if not token_file:
+        return os.getenv("INSTAGRAM_DM_PAGE_TOKEN", "").strip()
+    try:
+        return Path(token_file).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return ""
 
 
 @dataclass
@@ -206,7 +217,7 @@ class Settings:
             ).lower() in ("true", "1", "yes"),
             INSTAGRAM_DM_ENABLED=os.getenv("INSTAGRAM_DM_ENABLED", "false").lower() in ("true", "1", "yes"),
             INSTAGRAM_DM_PAGE_ID=os.getenv("INSTAGRAM_DM_PAGE_ID", "").strip(),
-            INSTAGRAM_DM_PAGE_TOKEN=os.getenv("INSTAGRAM_DM_PAGE_TOKEN", "").strip(),
+            INSTAGRAM_DM_PAGE_TOKEN=_instagram_dm_token(),
             INSTAGRAM_USER_ID=os.getenv("INSTAGRAM_USER_ID") or None,
             INSTAGRAM_ACCESS_TOKEN=os.getenv("INSTAGRAM_ACCESS_TOKEN") or None,
             INSTAGRAM_API_VERSION=(os.getenv("INSTAGRAM_API_VERSION") or "v21.0").strip(),

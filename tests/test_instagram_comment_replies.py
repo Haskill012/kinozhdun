@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from bot.config import Settings
+from bot.config import Settings, _instagram_dm_token
 from bot.services import instagram_comment_replies as replies
 from bot.services.instagram_publisher import BOT_COMMENT_CTA, with_bot_comment_cta
 
@@ -29,6 +29,16 @@ def test_cta_is_added_only_when_enabled():
     caption = with_bot_comment_cta("Описание", settings(True))
     assert caption.endswith(BOT_COMMENT_CTA)
     assert with_bot_comment_cta(caption, settings(True)) == caption
+
+
+def test_secure_token_file_takes_precedence(tmp_path, monkeypatch):
+    token_file = tmp_path / "secret"
+    token_file.write_text("from-file\n", encoding="utf-8")
+    monkeypatch.setenv("INSTAGRAM_DM_PAGE_TOKEN", "old-token")
+    monkeypatch.setenv("INSTAGRAM_DM_PAGE_TOKEN_FILE", str(token_file))
+    assert _instagram_dm_token() == "from-file"
+    monkeypatch.setenv("INSTAGRAM_DM_PAGE_TOKEN_FILE", str(tmp_path / "missing"))
+    assert _instagram_dm_token() == ""
 
 
 def test_scan_replies_once_to_opted_in_post_and_reel():
