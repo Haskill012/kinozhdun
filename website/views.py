@@ -134,6 +134,44 @@ def bot_dropdown(label, tg_url, max_url, btn_class="button", wrapper_class="", a
     )
 
 
+def footer_html(config):
+    year = today().year
+    tg_channel = config.get("channel_url") or "https://t.me/kinojdun_channel"
+    vk_channel = config.get("vk_channel_url") or "https://vk.ru/club242059739"
+    dzen_channel = config.get("dzen_channel_url") or "https://dzen.ru/id/6ac51db3089f1b4285477e70"
+    yt_channel = config.get("youtube_channel_url") or "https://youtube.com/@kinojdun"
+    ig_channel = config.get("instagram_channel_url") or "https://instagram.com/kinojdun"
+    max_channel = config.get("max_channel_url") or "https://max.ru/channel_kinojdun"
+
+    tg_bot = config.get("bot_url") or "https://t.me/kinojdun_bot"
+    vk_bot = config.get("vk_bot_url") or "https://vk.me/club242087163"
+    max_bot = config.get("max_bot_url") or "https://max.ru/id5001170357_1_bot"
+
+    tg_svg = '<svg class="footer-social-icon tg-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm4.64 6.8c-.15 1.58-.8 5.42-1.13 7.19-.14.75-.42 1-.68 1.03-.58.05-1.02-.38-1.58-.75-.88-.58-1.38-.94-2.23-1.5-.99-.65-.35-1.01.22-1.59.15-.15 2.71-2.48 2.76-2.69a.2.2 0 0 0-.05-.18c-.06-.05-.14-.03-.21-.02-.09.02-1.49.95-4.22 2.79-.4.27-.76.41-1.08.4-.36-.01-1.04-.2-1.55-.37-.63-.2-1.12-.31-1.08-.66.02-.18.27-.36.75-.55 2.92-1.27 4.86-2.11 5.83-2.51 2.78-1.16 3.35-1.36 3.73-1.36.08 0 .27.02.39.12.1.08.13.19.14.27-.01.06.01.24 0 .38z"/></svg>'
+    vk_svg = '<svg class="footer-social-icon vk-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><rect width="24" height="24" rx="5" fill="#0077FF"/><path fill="#FFF" d="M12.63 16.5c-3.9 0-6.13-2.67-6.23-7.1h1.96c.07 3.25 1.5 4.63 2.64 4.92V9.4h1.84v2.8c1.13-.12 2.3-1.39 2.71-2.8h1.83c-.35 1.72-1.61 3-2.52 3.55.91.43 2.33 1.57 2.89 3.55h-2.02c-.47-1.46-1.64-2.6-3.29-2.75v2.75h-.76z"/></svg>'
+    dzen_svg = '<svg class="footer-social-icon dzen-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><rect width="24" height="24" rx="5" fill="#000"/><path fill="#FF2E00" d="M12 2C12 8.44 8.44 12 2 12C8.44 12 12 15.56 12 22C12 15.56 15.56 12 22 12C15.56 12 12 8.44 12 2Z"/></svg>'
+    yt_svg = '<svg class="footer-social-icon yt-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="#FF0000" d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814z"/><path fill="#FFF" d="M9.545 15.568V8.432L15.818 12l-6.273 3.568z"/></svg>'
+    ig_svg = '<svg class="footer-social-icon ig-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><defs><radialGradient id="ig-icon-grad" cx="20%" cy="115%" r="130%"><stop offset="0%" stop-color="#ffdd55"/><stop offset="20%" stop-color="#ff543e"/><stop offset="40%" stop-color="#c837ab"/><stop offset="80%" stop-color="#3771c8"/></radialGradient></defs><rect width="24" height="24" rx="6" fill="url(#ig-icon-grad)"/><path fill="none" stroke="#FFF" stroke-width="2" d="M16.5 3h-9A4.5 4.5 0 0 0 3 7.5v9A4.5 4.5 0 0 0 7.5 21h9a4.5 4.5 0 0 0 4.5-4.5v-9A4.5 4.5 0 0 0 16.5 3z"/><circle cx="12" cy="12" r="4" fill="none" stroke="#FFF" stroke-width="2"/><circle cx="17.5" cy="6.5" r="1.2" fill="#FFF"/></svg>'
+    max_svg = '<svg class="footer-social-icon max-icon-svg" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><defs><linearGradient id="max-icon-grad" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#ff3366"/><stop offset="100%" stop-color="#ff6b3d"/></linearGradient></defs><rect width="24" height="24" rx="5" fill="url(#max-icon-grad)"/><path fill="#FFF" d="M6 17V7h2.8l2.5 4.8L13.8 7H16.6v10h-2.2v-6.2L12.5 15h-1.6L9 10.8V17H6z"/></svg>'
+
+    items = []
+    if tg_channel:
+        items.append(f'<a class="footer-social-link footer-social-tg" href="{esc(tg_channel)}" target="_blank" rel="noopener">{tg_svg}<span>Telegram</span><span class="social-arrow">↗</span></a>')
+    if vk_channel:
+        items.append(f'<a class="footer-social-link footer-social-vk" href="{esc(vk_channel)}" target="_blank" rel="noopener">{vk_svg}<span>ВКонтакте</span><span class="social-arrow">↗</span></a>')
+    if yt_channel:
+        items.append(f'<a class="footer-social-link footer-social-yt" href="{esc(yt_channel)}" target="_blank" rel="noopener">{yt_svg}<span>YouTube</span><span class="social-arrow">↗</span></a>')
+    if dzen_channel:
+        items.append(f'<a class="footer-social-link footer-social-dzen" href="{esc(dzen_channel)}" target="_blank" rel="noopener">{dzen_svg}<span>Дзен</span><span class="social-arrow">↗</span></a>')
+    if ig_channel:
+        items.append(f'<a class="footer-social-link footer-social-ig" href="{esc(ig_channel)}" target="_blank" rel="noopener">{ig_svg}<span>Instagram</span><span class="social-arrow">↗</span></a>')
+    if max_channel:
+        items.append(f'<a class="footer-social-link footer-social-max" href="{esc(max_channel)}" target="_blank" rel="noopener">{max_svg}<span>Макс</span><span class="social-arrow">↗</span></a>')
+
+    social_html = "".join(items)
+    return f'''<footer><div class="footer-top"><div class="footer-brand-wrap"><a class="brand footer-brand" href="/"><img class="brand-logo footer-logo" src="/static/logo_mascot.jpg?v={ASSET_VERSION}" alt="КиноЖдун" width="38" height="38"><span>кино<span class="brand-light">ждун</span><span class="lime">✳</span></span></a><p>Ваш следующий любимый фильм<br>ещё впереди.</p></div><div class="footer-nav"><div class="footer-group"><div class="footer-group-title">Страницы и каналы</div><div class="footer-social-row">{social_html}</div></div><div class="footer-group"><div class="footer-group-title">Боты-трекеры</div><div class="footer-text-links"><a href="{esc(tg_bot)}" target="_blank" rel="noopener">Telegram-бот ↗</a><a href="{esc(vk_bot)}" target="_blank" rel="noopener">Бот ВКонтакте ↗</a><a href="{esc(max_bot)}" target="_blank" rel="noopener">Бот в Макс ↗</a></div></div><div class="footer-group"><div class="footer-group-title">КиноЖдун</div><div class="footer-text-links"><a href="/about">О проекте</a><a href="/calendar">Календарь</a><a href="/feed.xml">RSS</a></div></div></div></div><div class="footer-bottom"><span>© {year} КиноЖдун</span><span class="footer-service-links"><a href="/help">Помощь</a><a href="/privacy">Конфиденциальность</a></span></div></footer>'''
+
+
 def layout(config, title, description, content, path="/", active="", schema=None, noindex=False, og_image=None):
     base = config["base_url"]
     structured = schema or {"@context": "https://schema.org", "@type": "WebSite", "name": "КиноЖдун", "url": base, "inLanguage": "ru"}
@@ -170,8 +208,7 @@ def layout(config, title, description, content, path="/", active="", schema=None
     {search_form()}
     <nav aria-label="Основная навигация">{nav}</nav>{bot_dropdown('↗ Открыть бота', config['bot_url'], config.get('max_bot_url', 'https://max.ru/id5001170357_1_bot'), btn_class='button small', wrapper_class='header-bot-dropdown', config=config)}</div></header>
     <main id="content">{content}</main>
-    <footer><div class="footer-top"><a class="brand footer-brand" href="/"><img class="brand-logo footer-logo" src="/static/logo_mascot.jpg?v={ASSET_VERSION}" alt="КиноЖдун" width="38" height="38"><span>кино<span class="brand-light">ждун</span><span class="lime">✳</span></span></a><p>Ваш следующий любимый фильм<br>ещё впереди.</p><div><a href="{esc(config['channel_url'])}" target="_blank" rel="noopener">Telegram-канал ↗</a><a href="{esc(config['bot_url'])}" target="_blank" rel="noopener">Бот в Telegram ↗</a><a href="{esc(config.get('max_bot_url', 'https://max.ru/id5001170357_1_bot'))}" target="_blank" rel="noopener">Бот в Макс ↗</a><a href="{esc(config.get('vk_bot_url', 'https://vk.me/club242087163'))}" target="_blank" rel="noopener">Бот ВКонтакте ↗</a><a href="/about">О проекте</a></div></div>
-    <div class="footer-bottom"><span>© {today().year} КиноЖдун</span><span class="footer-service-links"><a href="/help">Помощь</a><a href="/privacy">Конфиденциальность</a></span></div></footer></body></html>'''
+    {footer_html(config)}</body></html>'''
 
 
 def card(article, featured=False):

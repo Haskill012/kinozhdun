@@ -673,3 +673,21 @@ class CatalogHTTPTests(AioHTTPTestCase):
             release = item.get('first_release') if media == 'movie' else item.get('release_date')
             if release:
                 self.assertIn(date_ru(release), html.split('name="description"')[1].split('>')[0])
+
+    async def test_footer_social_links_and_service_pages(self):
+        response = await self.client.get('/')
+        self.assertEqual(response.status, 200)
+        html = await response.text()
+        self.assertIn('footer-social-row', html)
+        self.assertIn('footer-social-tg', html)
+        self.assertIn('footer-social-vk', html)
+        self.assertIn('footer-social-yt', html)
+        self.assertIn('footer-social-dzen', html)
+        self.assertIn('footer-social-ig', html)
+        self.assertIn('footer-social-max', html)
+        self.assertIn('https://t.me/kinojdun_channel', html)
+        self.assertIn('https://vk.ru/club242059739', html)
+        self.assertIn('https://youtube.com/@kinojdun', html)
+        self.assertIn('https://dzen.ru/id/6ac51db3089f1b4285477e70', html)
+        self.assertIn('https://instagram.com/kinojdun', html)
+        self.assertIn('https://max.ru/channel_kinojdun', html)
