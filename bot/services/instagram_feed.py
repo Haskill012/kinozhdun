@@ -79,6 +79,7 @@ async def candidates(bot, session_factory, settings, tmdb, start, end):
                 if item.get("id") and item.get("poster_path"):
                     discovery.append(dict(title=item.get("title") or item.get("name"),
                                           media_type=media, tmdb_id=item["id"],
+                                          tag="фильм" if media == "movie" else "сериал",
                                           poster_path=item["poster_path"],
                                           popularity=item.get("popularity") or 0))
         raw.extend(sorted(discovery, key=lambda item: item["popularity"], reverse=True))
