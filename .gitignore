@@ -50,3 +50,7 @@ data/
 
 # Local authenticated browser used to capture the hero demonstration.
 diagnostics/hero-demo/
+
+# Video outputs
+output/
+

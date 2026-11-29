@@ -9,6 +9,7 @@ import sys
 import json
 import html
 import wave
+import base64
 import asyncio
 import aiohttp
 import logging
@@ -39,11 +40,17 @@ logger = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parents[2]
 
-# Pillow import with system and local fallback
+# System and local fallback paths for media libraries
+for _p in [
+    r"C:\Users\cvet7\AppData\Roaming\Python\Python313\site-packages",
+    r"C:\Users\cvet7\AppData\Local\Programs\Python\Python313\Lib\site-packages",
+]:
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 try:
     from PIL import Image, ImageDraw, ImageFont
 except ImportError:
-    sys.path.insert(0, r"C:\Users\cvet7\AppData\Roaming\Python\Python313\site-packages")
     from PIL import Image, ImageDraw, ImageFont
 
 # Local tooling path fallbacks for development
@@ -182,15 +189,81 @@ class ShortsPublisher:
         im.save(out_path)
         return out_path
 
-    def _synthesize_speechkit_wav_sync(
-        self, tts_text: str, wav_path: Path, api_key: str, voice: str, speed: str, folder_id: Optional[str]
-    ) -> None:
-        """Синхронный запрос к Yandex SpeechKit v1 (LPCM 48kHz -> stereo WAV)."""
+    def _synthesize_speechkit_v3_pcm_sync(
+        self,
+        text: str,
+        api_key: str,
+        model: str,
+        voice: str,
+        role: str,
+        speed: float,
+        folder_id: Optional[str] = None,
+    ) -> bytes:
+        """Синхронный запрос к Yandex SpeechKit v3 (LiveTTS / General) -> 48kHz 16-bit mono PCM."""
+        hints = [{"voice": voice or "denis"}]
+        if role:
+            hints.append({"role": role})
+        if speed and abs(float(speed) - 1.0) > 0.01:
+            hints.append({"speed": float(speed)})
+
+        payload = {
+            "text": text,
+            "model": model or "livetts",
+            "hints": hints,
+            "outputAudioSpec": {
+                "rawAudio": {
+                    "audioEncoding": "LINEAR16_PCM",
+                    "sampleRateHertz": "48000",
+                }
+            },
+            "loudnessNormalizationType": "LUFS",
+        }
+        headers = {
+            "Authorization": f"Api-Key {api_key}",
+            "Content-Type": "application/json",
+        }
+        if folder_id:
+            headers["x-folder-id"] = folder_id
+
+        req = urllib.request.Request(
+            "https://tts.api.cloud.yandex.net/tts/v3/utteranceSynthesis",
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            pcm = bytearray()
+            for line in resp:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line.decode("utf-8"))
+                    chunk = obj.get("result", {}).get("audioChunk", {}) or obj.get("audioChunk", {})
+                    if "data" in chunk:
+                        pcm.extend(base64.b64decode(chunk["data"]))
+                except Exception:
+                    continue
+            if len(pcm) < 2000:
+                raise RuntimeError(f"SpeechKit v3 returned too few bytes: {len(pcm)}")
+            return bytes(pcm)
+
+    def _synthesize_speechkit_v1_pcm_sync(
+        self,
+        text: str,
+        api_key: str,
+        voice: str,
+        role: str,
+        speed: float,
+        folder_id: Optional[str] = None,
+    ) -> bytes:
+        """Резервный синхронный запрос к Yandex SpeechKit v1 -> 48kHz 16-bit mono PCM."""
         payload: dict[str, str] = {
-            "text": tts_text,
+            "text": text,
             "lang": "ru-RU",
-            "voice": voice or "filipp",
-            "speed": speed or "1.08",
+            "voice": voice or "ermil",
+            "emotion": role or "good",
+            "speed": str(speed or "1.04"),
             "format": "lpcm",
             "sampleRateHertz": "48000",
         }
@@ -209,55 +282,146 @@ class ShortsPublisher:
         )
         with urllib.request.urlopen(req, timeout=25) as resp:
             pcm = resp.read()
-
-        if len(pcm) < 5000:
-            raise RuntimeError(f"SpeechKit returned too few audio bytes: {len(pcm)}")
-
-        mono_wav = wav_path.with_name("voice_mono.wav")
-        with wave.open(str(mono_wav), "wb") as wf:
-            wf.setnchannels(1)
-            wf.setsampwidth(2)
-            wf.setframerate(48000)
-            wf.writeframes(pcm)
-
-        cmd = [FFMPEG_EXE, "-hide_banner", "-loglevel", "error", "-y", "-i", str(mono_wav), "-ar", "48000", "-ac", "2", str(wav_path)]
-        subprocess.run(cmd, check=True)
-        mono_wav.unlink(missing_ok=True)
+        if len(pcm) < 2000:
+            raise RuntimeError(f"SpeechKit v1 returned too few bytes: {len(pcm)}")
+        return pcm
 
     async def generate_narration_and_subtitles(
         self, script_sentences: list[dict[str, Any]], work_dir: Path
     ) -> tuple[Path, Path, float]:
-        """Синтезирует дикторский голос (SpeechKit с '+' ударениями или fallback edge-tts) и строит ASS субтитры."""
-        word_timings = []
+        """Синтезирует дикторский голос (SpeechKit v3 LiveTTS с '+' ударениями или fallback edge-tts) и строит точные ASS субтитры."""
         mp3_path = work_dir / "voice.mp3"
         wav_path = work_dir / "voice.wav"
+        mono_wav = work_dir / "voice_mono.wav"
 
-        full_text = " ".join(s["text"] for s in script_sentences)
         api_key = (getattr(self.settings, "YANDEX_SPEECHKIT_API_KEY", None) or os.getenv("YANDEX_SPEECHKIT_API_KEY") or "").strip()
         folder_id = (getattr(self.settings, "YANDEX_SPEECHKIT_FOLDER_ID", None) or os.getenv("YANDEX_SPEECHKIT_FOLDER_ID") or "").strip() or None
-        sk_voice = (getattr(self.settings, "YANDEX_SPEECHKIT_VOICE", None) or os.getenv("YANDEX_SPEECHKIT_VOICE") or "filipp").strip()
-        sk_speed = str(getattr(self.settings, "YANDEX_SPEECHKIT_SPEED", None) or os.getenv("YANDEX_SPEECHKIT_SPEED") or "1.08").strip()
+        sk_model = (getattr(self.settings, "YANDEX_SPEECHKIT_MODEL", None) or os.getenv("YANDEX_SPEECHKIT_MODEL") or "livetts").strip().lower()
+        sk_voice = (getattr(self.settings, "YANDEX_SPEECHKIT_VOICE", None) or os.getenv("YANDEX_SPEECHKIT_VOICE") or ("denis" if sk_model == "livetts" else "ermil")).strip()
+        sk_role = (getattr(self.settings, "YANDEX_SPEECHKIT_ROLE", None) or os.getenv("YANDEX_SPEECHKIT_ROLE") or ("casual" if sk_model == "livetts" else "good")).strip()
+        try:
+            sk_speed = float(getattr(self.settings, "YANDEX_SPEECHKIT_SPEED", None) or os.getenv("YANDEX_SPEECHKIT_SPEED") or 1.04)
+        except Exception:
+            sk_speed = 1.04
+
+        header = """[Script Info]
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+WrapStyle: 0
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding
+Style: Default,Arial,52,&H00FFFFFF,&H0058FAD4,&H00101311,&H80101311,-1,0,0,0,100,100,0,0,1,4,2,2,80,80,460,1
+
+[Events]
+Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
+"""
 
         synthesized = False
-        if api_key:
-            sk_text = prepare_tts_text(full_text, use_plus=True)
-            for attempt in range(3):
-                try:
-                    await asyncio.to_thread(
-                        self._synthesize_speechkit_wav_sync, sk_text, wav_path, api_key, sk_voice, sk_speed, folder_id
-                    )
-                    logger.info("Озвучка шортса выполнена через Yandex SpeechKit (voice=%s, speed=%s): %s", sk_voice, sk_speed, sk_text)
-                    synthesized = True
-                    break
-                except Exception as e:
-                    logger.warning("SpeechKit попытка %s не удалась (%s): %s", attempt + 1, type(e).__name__, e)
-                    await asyncio.sleep(1.5)
+        sentence_timings: list[tuple[float, float]] = []
 
+        if api_key:
+            try:
+                combined_pcm = bytearray()
+                cursor = 0.0
+
+                for idx, item in enumerate(script_sentences):
+                    # Поддержка как цельных блоков со списком карточек {"text": ..., "cards": [...]},
+                    # так и плоских элементов {"text": ..., "line1": ..., "line2": ...}
+                    tts_text_raw = item.get("text", "")
+                    cards = item.get("cards")
+                    if not cards:
+                        cards = [{
+                            "line1": item.get("line1", ""),
+                            "line2": item.get("line2", ""),
+                            "highlight": item.get("highlight", ""),
+                        }]
+
+                    # Основное выделение (если задано)
+                    main_hl = item.get("highlight") or (cards[0].get("highlight") if cards else "")
+                    tts_text = prepare_tts_text(tts_text_raw, use_plus=True, highlight=main_hl)
+
+                    pcm = None
+                    last_err = None
+
+                    # 1. Попытка через SpeechKit v3 (LiveTTS / General)
+                    try:
+                        pcm = await asyncio.to_thread(
+                            self._synthesize_speechkit_v3_pcm_sync,
+                            tts_text, api_key, sk_model, sk_voice, sk_role, sk_speed, folder_id
+                        )
+                    except Exception as e_v3:
+                        last_err = e_v3
+                        logger.warning("SpeechKit v3 блок #%s не удался (%s), пробуем v1", idx, e_v3)
+
+                    # 2. Резервная попытка через SpeechKit v1
+                    if not pcm:
+                        try:
+                            v1_voice = "ermil" if sk_voice == "denis" else sk_voice
+                            v1_emotion = "good" if sk_role in ("casual", "narrator", "sales") else sk_role
+                            pcm = await asyncio.to_thread(
+                                self._synthesize_speechkit_v1_pcm_sync,
+                                tts_text, api_key, v1_voice, v1_emotion, sk_speed, folder_id
+                            )
+                        except Exception as e_v1:
+                            last_err = e_v1
+                            logger.warning("SpeechKit v1 блок #%s не удался (%s)", idx, e_v1)
+
+                    if not pcm:
+                        raise RuntimeError(f"SpeechKit synthesis failed for block #{idx}: {last_err}")
+
+                    block_dur = len(pcm) / (48000 * 2)
+
+                    # Распределяем длительность слитной речи блока между его визуальными карточками
+                    total_card_w = sum(max(1, len(c.get("line1", "") + " " + c.get("line2", ""))) for c in cards) or 1
+                    block_cursor = cursor
+                    for c in cards:
+                        c_w = max(1, len(c.get("line1", "") + " " + c.get("line2", "")))
+                        c_dur = block_dur * (c_w / total_card_w)
+                        sentence_timings.append((block_cursor, block_cursor + c_dur, c))
+                        block_cursor += c_dur
+
+                    combined_pcm.extend(pcm)
+                    cursor += block_dur
+
+                    # Добавляем естественную паузу переключения темы (дыхание) только МЕЖДУ крупными смысловыми блоками
+                    if idx < len(script_sentences) - 1:
+                        pause_sec = 0.20
+                        silence = b"\x00" * int(48000 * 2 * pause_sec)
+                        combined_pcm.extend(silence)
+                        cursor += pause_sec
+
+                # Записываем сырой PCM моно в WAV
+                with wave.open(str(mono_wav), "wb") as wf:
+                    wf.setnchannels(1)
+                    wf.setsampwidth(2)
+                    wf.setframerate(48000)
+                    wf.writeframes(combined_pcm)
+
+                # Конвертируем в стерео WAV 48kHz
+                cmd = [FFMPEG_EXE, "-hide_banner", "-loglevel", "error", "-y", "-i", str(mono_wav), "-ar", "48000", "-ac", "2", str(wav_path)]
+                subprocess.run(cmd, check=True)
+                mono_wav.unlink(missing_ok=True)
+
+                total_duration = cursor + 0.6
+                synthesized = True
+                logger.info(
+                    "Озвучка шортса успешно выполнена через Yandex SpeechKit v3 (model=%s, voice=%s, role=%s, dur=%.2fs)",
+                    sk_model, sk_voice, sk_role, total_duration
+                )
+            except Exception as e:
+                logger.warning("Yandex SpeechKit синтез шортса завершился ошибкой (%s): %s. Переход на edge-tts fallback", type(e).__name__, e)
+
+        # Fallback на edge_tts при отсутствии ключа или сбое SpeechKit
         if not synthesized:
             if edge_tts is None:
-                raise RuntimeError("Не задан YANDEX_SPEECHKIT_API_KEY и не установлен edge_tts")
+                raise RuntimeError("Не удалось синтезировать через SpeechKit и не установлен edge_tts")
 
+            full_text = " ".join(s["text"] for s in script_sentences)
             edge_text = prepare_tts_text(full_text, use_plus=False)
+            word_timings = []
             last_err = None
             for attempt in range(6):
                 try:
@@ -286,43 +450,39 @@ class ShortsPublisher:
             else:
                 raise RuntimeError(f"Edge TTS synthesis failed after 6 retries: {last_err}")
 
-            # Переводим в 48kHz WAV
             cmd = [FFMPEG_EXE, "-hide_banner", "-loglevel", "error", "-y", "-i", str(mp3_path), "-ar", "48000", "-ac", "2", str(wav_path)]
             subprocess.run(cmd, check=True)
 
-        actual_voice_dur = self.get_media_duration(wav_path)
-        if actual_voice_dur > 1.0:
-            total_duration = actual_voice_dur + 0.6
-        elif word_timings:
-            total_duration = word_timings[-1]["start"] + word_timings[-1]["duration"] + 0.6
-        else:
-            total_duration = 21.0
+            actual_voice_dur = self.get_media_duration(wav_path)
+            total_duration = (actual_voice_dur if actual_voice_dur > 1.0 else (word_timings[-1]["start"] + word_timings[-1]["duration"] if word_timings else 21.0)) + 0.6
 
-        speech_dur = max(1.0, total_duration - 0.6)
-        header = """[Script Info]
-ScriptType: v4.00+
-PlayResX: 1080
-PlayResY: 1920
-WrapStyle: 0
-ScaledBorderAndShadow: yes
+            speech_dur = max(1.0, total_duration - 0.6)
+            all_cards = []
+            for item in script_sentences:
+                cards = item.get("cards")
+                if not cards:
+                    cards = [{
+                        "line1": item.get("line1", ""),
+                        "line2": item.get("line2", ""),
+                        "highlight": item.get("highlight", ""),
+                    }]
+                all_cards.extend(cards)
 
-[V4+ Styles]
-Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding
-Style: Default,Arial,52,&H00FFFFFF,&H0058FAD4,&H00101311,&H80101311,-1,0,0,0,100,100,0,0,1,4,2,2,80,80,460,1
+            weights = [max(1, len(c.get("line1", "") + " " + c.get("line2", ""))) for c in all_cards]
+            total_w = sum(weights) or 1
+            cursor = 0.0
+            sentence_timings = []
+            for c, w in zip(all_cards, weights):
+                seg_dur = speech_dur * (w / total_w)
+                sentence_timings.append((cursor, cursor + seg_dur, c))
+                cursor += seg_dur
 
-[Events]
-Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
-"""
-        weights = [max(1, len(s.get("text", ""))) for s in script_sentences]
-        total_w = sum(weights) or 1
-        cursor = 0.0
+        # Формируем субтитры ASS с точными таймингами реплик
         events = []
-        for s, w in zip(script_sentences, weights):
-            seg_dur = speech_dur * (w / total_w)
-            s_str = format_ass_time(cursor)
-            e_str = format_ass_time(cursor + seg_dur)
-            cursor += seg_dur
-            hl = s.get("highlight", "")
+        for s_start, s_end, c in sentence_timings:
+            s_str = format_ass_time(s_start)
+            e_str = format_ass_time(s_end)
+            hl = c.get("highlight", "")
 
             def highlight_line(line: str) -> str:
                 if not hl:
@@ -336,10 +496,10 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
                         res.append(wd)
                 return " ".join(res)
 
-            l1 = highlight_line(s["line1"])
-            l2 = highlight_line(s.get("line2", ""))
+            l1 = highlight_line(c.get("line1", ""))
+            l2 = highlight_line(c.get("line2", ""))
             tag = r"{\fscx95\fscy95\t(0,70,\fscx100\fscy100)}"
-            full_ass = f"{l1} {l2}".strip() if (len(s["line1"]) > 24 or len(s.get("line2", "")) > 24) else (f"{l1}\\N{l2}" if l2 else l1)
+            full_ass = f"{l1} {l2}".strip() if (len(c.get("line1", "")) > 24 or len(c.get("line2", "")) > 24) else (f"{l1}\\N{l2}" if l2 else l1)
             events.append(f"Dialogue: 0,{s_str},{e_str},Default,,0,0,460,,{tag}{full_ass}")
 
         ass_path = work_dir / "captions.ass"
@@ -481,9 +641,13 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
             f"[duck][voice]amix=inputs=2:duration=first:normalize=0,afade=t=out:st={fade_start:.2f}:d=0.6,loudnorm=I=-14:TP=-1.5:LRA=8[aout]"
         )
 
-        fonts_dir = ROOT / "bot" / "assets" / "fonts"
-        fonts_opt = f":fontsdir={fonts_dir.as_posix()}" if fonts_dir.exists() else ""
-        ass_filter = f"ass={ass_path.name}{fonts_opt}"
+        if os.name == "nt":
+            # На Windows шрифты Arial и Segoe UI системные, а двоеточие C: ломает парсер фильтров FFmpeg
+            ass_filter = f"ass={ass_path.name}"
+        else:
+            fonts_dir = ROOT / "bot" / "assets" / "fonts"
+            fonts_opt = f":fontsdir={fonts_dir.as_posix()}" if fonts_dir.exists() else ""
+            ass_filter = f"ass={ass_path.name}{fonts_opt}"
 
         # Вызов с cwd=work_dir для безопасного парсинга ass субтитров
         subprocess.run([
@@ -675,19 +839,18 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
             chosen_story = [" ".join(words[:18]).rstrip(",;:") + "."]
         story_text = " ".join(chosen_story)
 
-        # Разбиваем сюжет на 2-строчные субтитры, точно совпадающие с речью
+        # Разбиваем сюжет на 2-строчные визуальные карточки субтитров (~7 слов на карточку)
         story_words = story_text.split()
         story_chunks = [story_words[i:i + 7] for i in range(0, len(story_words), 7)]
-        story_entries = []
+        story_cards = []
         for chunk in story_chunks:
             half = max(1, (len(chunk) + 1) // 2)
             l1 = " ".join(chunk[:half])
             l2 = " ".join(chunk[half:])
-            story_entries.append({
+            story_cards.append({
                 "line1": l1,
                 "line2": l2,
                 "highlight": "",
-                "text": " ".join(chunk),
             })
 
         selector = abs(int(getattr(post, "id", 0) or getattr(post, "tmdb_id", 0) or 0))
@@ -723,11 +886,28 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
         open_l1, open_l2, open_text = openings[selector % len(openings)]
         end_l1, end_l2, end_text = endings[selector % len(endings)]
 
+        # Формируем 4 слитных смысловых блока: речь диктора не прерывается посреди предложения,
+        # а субтитры плавно сменяются карточками внутри каждого блока.
         script = [
-            {"line1": open_l1, "line2": open_l2, "highlight": post.title, "text": open_text},
-            *story_entries,
-            {"line1": f"{meta_platform.upper()}:", "line2": f"Премьера {meta_date}!", "highlight": meta_date, "text": f"Релиз состоится {meta_date} на {meta_platform}."},
-            {"line1": end_l1, "line2": end_l2, "highlight": "КиноЖдун", "text": end_text},
+            {
+                "text": open_text,
+                "highlight": post.title,
+                "cards": [{"line1": open_l1, "line2": open_l2, "highlight": post.title}],
+            },
+            {
+                "text": story_text,
+                "cards": story_cards,
+            },
+            {
+                "text": f"Релиз состоится {meta_date} на {meta_platform}.",
+                "highlight": meta_date,
+                "cards": [{"line1": f"{meta_platform.upper()}:", "line2": f"Премьера {meta_date}!", "highlight": meta_date}],
+            },
+            {
+                "text": end_text,
+                "highlight": "КиноЖдун",
+                "cards": [{"line1": end_l1, "line2": end_l2, "highlight": "КиноЖдун"}],
+            },
         ]
 
         voice_wav, ass_path, dur = await self.generate_narration_and_subtitles(script, work_dir)

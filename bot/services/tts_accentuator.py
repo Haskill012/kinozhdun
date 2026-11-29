@@ -122,6 +122,61 @@ CUSTOM_ACCENTS: dict[str, str] = {
     "непростой": "непрост+ой",
     "неординарная": "неордин+арная",
     "семейные": "сем+ейные",
+    # Частые глаголы и формы анонсов
+    "смотрите": "смотр+ите",
+    "посмотрите": "посмотр+ите",
+    "пропустите": "пропуст+ите",
+    "выходит": "вых+одит",
+    "выйдет": "в+ыйдет",
+    "увидим": "ув+идим",
+    "увидите": "ув+идите",
+    "напомнит": "нап+омнит",
+    "напомним": "нап+омним",
+    "состоится": "состо+ится",
+    "появится": "по+явится",
+    "исчезнет": "исч+езнет",
+    "раскроет": "раскр+оет",
+    "сыграет": "сыгр+ает",
+    "озвучит": "озв+учит",
+    "оцените": "оцен+ите",
+    # Важные кинотермины и омографы
+    "уже": "уж+е",
+    "скоро": "ск+оро",
+    "сегодня": "сег+одня",
+    "завтра": "з+автра",
+    "после": "п+осле",
+    "всегда": "всегд+а",
+    "всего": "всег+о",
+    "никогда": "никогд+а",
+    "актер": "акт+ёр",
+    "актеры": "акт+ёры",
+    "актера": "акт+ёра",
+    "актеров": "акт+ёров",
+    "актриса": "актр+иса",
+    "актрисы": "актр+исы",
+    "режиссер": "режисс+ёр",
+    "режиссера": "режисс+ёра",
+    "персонаж": "персон+аж",
+    "персонажи": "персон+ажи",
+    "персонажей": "персон+ажей",
+    "герой": "гер+ой",
+    "герои": "гер+ои",
+    "героев": "гер+оев",
+    "кинокомикс": "кинок+омикс",
+    "супергерой": "супергер+ой",
+    "супергерои": "супергер+ои",
+    "мультфильм": "мультф+ильм",
+    "мультсериал": "мультсери+ал",
+    "мини-сериал": "мини-сери+ал",
+    "эпизод": "эпиз+од",
+    "эпизода": "эпиз+ода",
+    "эпизоды": "эпиз+оды",
+    "финал": "фин+ал",
+    "финала": "фин+ала",
+    "кульминация": "кульмин+ация",
+    "развязка": "разв+язка",
+    "продолжение": "продолж+ение",
+    "завершение": "заверш+ение",
 }
 
 # Фразовые замены для платформ/студий/аббревиатур (выполняются до пословной разметки).
@@ -255,6 +310,48 @@ def _count_vowels(word: str) -> int:
     return sum(1 for ch in word.lower() if ch in _VOWELS)
 
 
+# Частые слова для мягкой ёфикации в киноописаниях
+YO_WORDS: dict[str, str] = {
+    "еще": "ещё",
+    "актер": "актёр",
+    "актеры": "актёры",
+    "актера": "актёра",
+    "актеров": "актёров",
+    "актерами": "актёрами",
+    "режиссер": "режиссёр",
+    "режиссера": "режиссёра",
+    "режиссеры": "режиссёры",
+    "партнер": "партнёр",
+    "партнеры": "партнёры",
+    "съемки": "съёмки",
+    "съемок": "съёмок",
+    "съемках": "съёмках",
+    "спасет": "спасёт",
+    "узнает": "узнаёт",
+    "вернется": "вернётся",
+    "начнется": "начнётся",
+    "обретет": "обретёт",
+    "найдет": "найдёт",
+    "пойдет": "пойдёт",
+    "придет": "придёт",
+    "пройдет": "пройдёт",
+    "тяжелый": "тяжёлый",
+    "тяжелая": "тяжёлая",
+    "тяжелое": "тяжёлое",
+    "тяжелые": "тяжёлые",
+    "четвертый": "четвёртый",
+    "четвертого": "четвёртого",
+    "четвертая": "четвёртая",
+    "темный": "тёмный",
+    "темная": "тёмная",
+    "темные": "тёмные",
+    "свое": "своё",
+    "своего": "своег+о",
+    "мое": "моё",
+    "твое": "твоё",
+}
+
+
 def _contextual_accent(words_lower: list[str], idx: int) -> Optional[str]:
     w = words_lower[idx]
     prev_w = words_lower[idx - 1] if idx > 0 else ""
@@ -272,16 +369,25 @@ def _contextual_accent(words_lower: list[str], idx: int) -> Optional[str]:
             return "вс+ё"
         return None
 
+    if w == "уже":
+        if next_w in {"не", "близко", "скоро", "в", "на", "тут", "здесь", "сегодня", "завтра"} or prev_w in {"он", "она", "они", "мы", "вы", "у", "и", "а"}:
+            return "уж+е"
+        return "уж+е"
+
     if w == "всего" and prev_w in {"больше", "меньше", "прежде", "после", "итого", "хуже", "лучше"}:
         return "всег+о"
 
     if w == "ее" or w == "её":
         return "е+ё"
 
+    if w in YO_WORDS:
+        repl = YO_WORDS[w]
+        return repl.replace("ё", "+ё", 1) if "ё" in repl and "+" not in repl else repl
+
     return None
 
 
-def _accent_single_word(orig: str, contextual: Optional[str], is_sentence_start: bool) -> str:
+def _accent_single_word(orig: str, contextual: Optional[str], is_sentence_start: bool, force_db: bool = False) -> str:
     if "+" in orig:
         return orig
 
@@ -296,11 +402,21 @@ def _accent_single_word(orig: str, contextual: Optional[str], is_sentence_start:
     if "ё" in low:
         return _preserve_case(orig, low.replace("ё", "+ё", 1))
 
+    if low in YO_WORDS:
+        y_repl = YO_WORDS[low]
+        if "ё" in y_repl:
+            return _preserve_case(orig, y_repl.replace("ё", "+ё", 1))
+        return _preserve_case(orig, y_repl)
+
+    if not force_db:
+        # Для современных нейросетей (LiveTTS) не спамим '+' в каждое слово,
+        # чтобы не разрушать естественное просодическое дерево фразы.
+        return orig
+
     if _count_vowels(low) <= 1 or not _CLEAN_WORD_RE.match(low):
         return orig
 
     # Не ставим ударение из словаря для вероятных имён собственных с заглавной буквы в середине предложения
-    # (например, имя "Кора" != "кор+а", "Роман" != "ром+ан").
     if orig[0].isupper() and not is_sentence_start:
         return orig
 
@@ -309,7 +425,6 @@ def _accent_single_word(orig: str, contextual: Optional[str], is_sentence_start:
     if found:
         return _preserve_case(orig, found)
 
-    # Для дефисных слов вроде "девочка-подросток" пробуем разметить каждую часть отдельно
     if "-" in plain:
         parts_orig = orig.split("-")
         parts_out = []
@@ -337,11 +452,19 @@ def _accent_single_word(orig: str, contextual: Optional[str], is_sentence_start:
     return orig
 
 
-def prepare_tts_text(text: str, use_plus: bool = True) -> str:
+def prepare_tts_text(
+    text: str,
+    use_plus: bool = True,
+    highlight: str = "",
+    force_db: bool = False,
+    enable_markdown_emphasis: bool = True,
+) -> str:
     """
-    Готовит текст для дикторской озвучки.
-    - use_plus=True: расставляет '+' перед ударной гласной для Yandex SpeechKit.
+    Готовит текст для дикторской озвучки:
+    - use_plus=True: расставляет '+' перед ударной гласной в проблемных словах (омографы, термины, платформы).
     - use_plus=False: оставляет ёфикацию и транслитерацию, убирая '+' (для edge-tts fallback).
+    - highlight: ключевое слово/фраза для акцентирования в речи (**слово**).
+    - force_db: принудительно ставить '+' из OpenRussian SQLite базы во все словарные слова.
     """
     if not text:
         return ""
@@ -386,11 +509,19 @@ def prepare_tts_text(text: str, use_plus: bool = True) -> str:
         ctx = _contextual_accent(words_lower, pos)
         prefix = "".join(tokens[:tok_idx]).rstrip()
         is_start = (not prefix) or (prefix[-1] in ".!?")
-        tokens[tok_idx] = _accent_single_word(tokens[tok_idx], ctx, is_start)
+        tokens[tok_idx] = _accent_single_word(tokens[tok_idx], ctx, is_start, force_db=force_db)
 
     res = "".join(tokens)
     res = re.sub(r"\s+([,.!?;:])", r"\1", res)
     res = re.sub(r"\s{2,}", " ", res).strip()
+
+    # Смысловое выделение ударного слова (Markdown emphasis для SpeechKit v3)
+    if highlight and enable_markdown_emphasis:
+        hl_clean = highlight.strip().strip("«»\"'.,!?")
+        if hl_clean and len(hl_clean) >= 3 and f"**{hl_clean}**" not in res:
+            # Ищем целое слово или фразу
+            pattern = re.compile(rf"\b({re.escape(hl_clean)})\b", re.IGNORECASE)
+            res = pattern.sub(r"**\1**", res, count=1)
 
     if not use_plus:
         res = res.replace("+", "")
