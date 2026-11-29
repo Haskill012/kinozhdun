@@ -29,6 +29,23 @@ from bot.services.vpn_http import build_vpn_connector
 from bot.utils.formatting import format_date_ru
 
 logger = logging.getLogger(__name__)
+BOT_COMMENT_CTA = "Напишите «БОТ» в комментариях — пришлём ссылку на бота в личку."
+
+
+def comment_replies_configured(settings: Settings) -> bool:
+    return bool(
+        getattr(settings, "INSTAGRAM_DM_ENABLED", False)
+        and re.fullmatch(r"[0-9]+", settings.INSTAGRAM_DM_PAGE_ID)
+        and settings.INSTAGRAM_DM_PAGE_TOKEN
+        and re.fullmatch(r"[A-Za-z0-9_]+", settings.BOT_USERNAME.lstrip("@"))
+    )
+
+
+def with_bot_comment_cta(caption: str, settings: Settings) -> str:
+    if not comment_replies_configured(settings) or BOT_COMMENT_CTA in caption:
+        return caption
+    room = 2150 - len(BOT_COMMENT_CTA) - 2
+    return f"{caption[:room].rstrip()}\n\n{BOT_COMMENT_CTA}".lstrip()
 
 
 def _data_dir() -> Path:
@@ -260,7 +277,7 @@ class InstagramPublisher:
                 logger.info("Instagram skip: пост #%s уже опубликован (media_id=%s)", post_id, existing)
                 return existing
 
-        caption = _build_caption(post, self.settings)
+        caption = with_bot_comment_cta(_build_caption(post, self.settings), self.settings)
         tmp_path: Optional[Path] = None
         normalized_dir = tempfile.TemporaryDirectory(prefix="kinozhdun-instagram-")
 
@@ -400,6 +417,7 @@ class InstagramPublisher:
             )}
 
     async def publish_feed(self, slot: str, urls: list[str], caption: str, item: str = "") -> None:
+        caption = with_bot_comment_cta(caption, self.settings)
         state = self.feed_state(slot)
         if state and state[2]:
             return

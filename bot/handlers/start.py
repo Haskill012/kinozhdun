@@ -85,14 +85,14 @@ async def cmd_start(message: Message, command: CommandObject) -> None:
         return
 
     # --- 1. Обычный старт без аргументов ---
-    if not payload:
+    if not payload or payload == "ig_comment":
         async with session_factory() as session:
             repo = Repository(session)
             await repo.get_or_create_user(
                 telegram_id=telegram_id,
                 username=username,
                 first_name=first_name,
-                referral_source="organic",
+                referral_source="instagram:comment" if payload else "organic",
             )
             await session.commit()
 

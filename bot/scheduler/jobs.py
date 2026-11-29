@@ -588,6 +588,19 @@ def setup_scheduler(
                 replace_existing=True,
             )
 
+    if settings.INSTAGRAM_DM_ENABLED:
+        from bot.services.instagram_comment_replies import instagram_comment_replies_job
+        from bot.services.instagram_publisher import comment_replies_configured
+
+        if comment_replies_configured(settings):
+            scheduler.add_job(
+                instagram_comment_replies_job, "interval", minutes=5, coalesce=True,
+                max_instances=1, kwargs={"settings": settings}, id="instagram_comment_replies",
+                replace_existing=True,
+            )
+        else:
+            logger.warning("Instagram comment replies enabled without valid Page credentials")
+
     # Синхронизация статистики Instagram Reels через AWG VPN (каждые 10 мин)
     async def sync_instagram_stats_job(settings: Settings) -> None:
         from bot.services.social_stats_sync import sync_instagram_stats

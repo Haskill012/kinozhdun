@@ -76,6 +76,9 @@ class Settings:
     INSTAGRAM_POSTING_ENABLED: bool = False
     INSTAGRAM_FEED_ENABLED: bool = True
     INSTAGRAM_FEED_USE_TMDB_IMAGES: bool = False
+    INSTAGRAM_DM_ENABLED: bool = False
+    INSTAGRAM_DM_PAGE_ID: str = ""
+    INSTAGRAM_DM_PAGE_TOKEN: str = ""
     INSTAGRAM_USER_ID: str | None = None
     INSTAGRAM_ACCESS_TOKEN: str | None = None
     INSTAGRAM_API_VERSION: str = "v21.0"
@@ -201,6 +204,9 @@ class Settings:
             INSTAGRAM_FEED_USE_TMDB_IMAGES=os.getenv(
                 "INSTAGRAM_FEED_USE_TMDB_IMAGES", "false"
             ).lower() in ("true", "1", "yes"),
+            INSTAGRAM_DM_ENABLED=os.getenv("INSTAGRAM_DM_ENABLED", "false").lower() in ("true", "1", "yes"),
+            INSTAGRAM_DM_PAGE_ID=os.getenv("INSTAGRAM_DM_PAGE_ID", "").strip(),
+            INSTAGRAM_DM_PAGE_TOKEN=os.getenv("INSTAGRAM_DM_PAGE_TOKEN", "").strip(),
             INSTAGRAM_USER_ID=os.getenv("INSTAGRAM_USER_ID") or None,
             INSTAGRAM_ACCESS_TOKEN=os.getenv("INSTAGRAM_ACCESS_TOKEN") or None,
             INSTAGRAM_API_VERSION=(os.getenv("INSTAGRAM_API_VERSION") or "v21.0").strip(),
