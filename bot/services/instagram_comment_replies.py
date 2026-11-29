@@ -12,7 +12,6 @@ import aiohttp
 from bot.services.instagram_publisher import (
     BOT_COMMENT_CTA,
     InstagramPublisher,
-    _load_effective_token,
     _state_db_path,
     comment_replies_configured,
 )
@@ -71,8 +70,8 @@ class ReplyState:
 
 async def scan_comments(session, publisher, settings, state):
     version = publisher.api_version
-    token = _load_effective_token(publisher.env_token)
-    base = f"{publisher._api_host(token)}/{version}"
+    token = settings.INSTAGRAM_DM_PAGE_TOKEN
+    base = f"https://graph.facebook.com/{version}"
     account = publisher.ig_user_id
     cutoff = datetime.now(timezone.utc) - timedelta(days=7)
     bot = quote(settings.BOT_USERNAME.lstrip("@"), safe="")
@@ -107,7 +106,7 @@ async def scan_comments(session, publisher, settings, state):
                 or BOT_COMMENT_CTA not in (post.get("caption") or "")
                 or post.get("comments_count") == 0):
             continue
-        async for comment in records(f"{post['id']}/comments", fields="id,text,timestamp,username,hidden", limit=50):
+        async for comment in records(f"{post['id']}/comments", fields="id,text,timestamp,from,username,hidden", limit=50):
             if not eligible_comment(comment, owner, cutoff):
                 continue
             comment_id = str(comment["id"])

@@ -31,11 +31,9 @@ def test_cta_is_added_only_when_enabled():
     assert with_bot_comment_cta(caption, settings(True)) == caption
 
 
-def test_scan_replies_once_to_opted_in_post_and_reel(monkeypatch):
-    monkeypatch.setattr(replies, "_load_effective_token", lambda token: token)
+def test_scan_replies_once_to_opted_in_post_and_reel():
     now = datetime.now(timezone.utc).isoformat()
-    publisher = SimpleNamespace(api_version="v21.0", env_token="source", ig_user_id="1",
-                                _api_host=lambda token: "https://graph.facebook.com")
+    publisher = SimpleNamespace(api_version="v21.0", ig_user_id="1")
     sent = []
 
     def response(data):
@@ -46,6 +44,7 @@ def test_scan_replies_once_to_opted_in_post_and_reel(monkeypatch):
     class Session:
         @asynccontextmanager
         async def get(self, url, **kwargs):
+            assert kwargs["headers"]["Authorization"] == "Bearer test"
             if url.endswith("/1"):
                 data = {"username": "kinojdun"}
             elif url.endswith("/media"):
