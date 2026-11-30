@@ -517,7 +517,7 @@ class ChannelPublisher:
             await session.refresh(post)
             return post
 
-    async def publish_post_by_id(self, post_id: int) -> bool:
+    async def publish_post_by_id(self, post_id: int, *, prepared_video: Optional[Path] = None) -> bool:
         """Публикует конкретный пост из очереди (используется админ-панелью при подтверждении)."""
         if not self.settings.TELEGRAM_CHANNEL_ID:
             logger.error("TELEGRAM_CHANNEL_ID не задан!")
@@ -545,7 +545,7 @@ class ChannelPublisher:
                 trailer_url=post.trailer_url,
             )
 
-            reply_markup = channel_post_keyboard(
+            reply_markup = None if post.post_type == "evening_recommendation" else channel_post_keyboard(
                 post_id=post.id,
                 bot_username=self.settings.BOT_USERNAME,
                 title=post.title,
@@ -557,18 +557,19 @@ class ChannelPublisher:
             )
 
             # Подготовка шортса для премьерных публикаций
-            video_path = None
+            video_path = prepared_video
             shorts_pub = None
             if getattr(self.settings, "SHORTS_ENABLED", True):
                 try:
                     from bot.services.shorts_publisher import ShortsPublisher
                     shorts_pub = ShortsPublisher(self.settings, self.bot)
-                    if shorts_pub.is_premiere_event(post):
+                    if video_path is None and shorts_pub.is_premiere_event(post):
                         video_path = await shorts_pub.ensure_short_for_post(post)
                 except Exception as shorts_err:
                     logger.warning("Ошибка подготовки шортса для поста #%s: %s", post.id, shorts_err)
 
-            if post.post_type == "premiere" and not video_path:
+            requires_video = post.post_type in ("premiere", "evening_recommendation")
+            if requires_video and not video_path:
                 await repo.update_channel_post_status(post_id, "failed")
                 await session.commit()
                 logger.error("Пост #%s пропущен: проверенный видеофайл отсутствует.", post_id)
@@ -582,7 +583,7 @@ class ChannelPublisher:
                     poster_path=post.poster_path,
                     reply_markup=reply_markup,
                     video_path=video_path,
-                    require_video=post.post_type == "premiere",
+                    require_video=requires_video,
                 )
                 await repo.mark_channel_post_published(post.id, message_id)
                 await session.commit()

@@ -203,7 +203,7 @@ class ShortsPublisher:
         hints = [{"voice": voice or "denis"}]
         if role:
             hints.append({"role": role})
-        if speed and abs(float(speed) - 1.0) > 0.01:
+        if model != "livetts" and speed and abs(float(speed) - 1.0) > 0.01:
             hints.append({"speed": float(speed)})
 
         payload = {
@@ -299,6 +299,9 @@ class ShortsPublisher:
         sk_model = (getattr(self.settings, "YANDEX_SPEECHKIT_MODEL", None) or os.getenv("YANDEX_SPEECHKIT_MODEL") or "livetts").strip().lower()
         sk_voice = (getattr(self.settings, "YANDEX_SPEECHKIT_VOICE", None) or os.getenv("YANDEX_SPEECHKIT_VOICE") or ("denis" if sk_model == "livetts" else "ermil")).strip()
         sk_role = (getattr(self.settings, "YANDEX_SPEECHKIT_ROLE", None) or os.getenv("YANDEX_SPEECHKIT_ROLE") or ("casual" if sk_model == "livetts" else "good")).strip()
+        if sk_voice == "filipp":
+            # Filipp is available on General and supports no role hint.
+            sk_model, sk_role = "general", ""
         try:
             sk_speed = float(getattr(self.settings, "YANDEX_SPEECHKIT_SPEED", None) or os.getenv("YANDEX_SPEECHKIT_SPEED") or 1.04)
         except Exception:
@@ -326,6 +329,7 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
             try:
                 combined_pcm = bytearray()
                 cursor = 0.0
+                versions = set()
 
                 for idx, item in enumerate(script_sentences):
                     # Поддержка как цельных блоков со списком карточек {"text": ..., "cards": [...]},
@@ -352,6 +356,8 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
                             self._synthesize_speechkit_v3_pcm_sync,
                             tts_text, api_key, sk_model, sk_voice, sk_role, sk_speed, folder_id
                         )
+                        if pcm:
+                            versions.add("v3")
                     except Exception as e_v3:
                         last_err = e_v3
                         logger.warning("SpeechKit v3 блок #%s не удался (%s), пробуем v1", idx, e_v3)
@@ -365,6 +371,8 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
                                 self._synthesize_speechkit_v1_pcm_sync,
                                 tts_text, api_key, v1_voice, v1_emotion, sk_speed, folder_id
                             )
+                            if pcm:
+                                versions.add("v1")
                         except Exception as e_v1:
                             last_err = e_v1
                             logger.warning("SpeechKit v1 блок #%s не удался (%s)", idx, e_v1)
@@ -408,8 +416,8 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
                 total_duration = cursor + 0.6
                 synthesized = True
                 logger.info(
-                    "Озвучка шортса успешно выполнена через Yandex SpeechKit v3 (model=%s, voice=%s, role=%s, dur=%.2fs)",
-                    sk_model, sk_voice, sk_role, total_duration
+                    "Озвучка шортса успешно выполнена через Yandex SpeechKit %s (model=%s, voice=%s, role=%s, dur=%.2fs)",
+                    "+".join(sorted(versions)), sk_model, sk_voice, sk_role, total_duration
                 )
             except Exception as e:
                 logger.warning("Yandex SpeechKit синтез шортса завершился ошибкой (%s): %s. Переход на edge-tts fallback", type(e).__name__, e)
@@ -1060,6 +1068,12 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
                 f"🤖 Telegram-бот: https://t.me/kinojdun_bot\n\n"
                 f"{tag_title} #премьера #кино {kind_tag} #чтопосмотреть"
             )
+            if post.post_type == "evening_recommendation":
+                wall_msg = (
+                    f"🍿 Кино на вечер: {post.title}\n{post.network or ''}\n\n"
+                    f"{desc_block}👉 Карточка: {card_url}\n\n"
+                    f"{tag_title} #кинонавечер {kind_tag} #чтопосмотреть"
+                )
 
             attachment_str = ""
             if getattr(post, "poster_path", None):

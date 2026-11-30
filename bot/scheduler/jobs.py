@@ -233,6 +233,9 @@ async def daily_shorts_job(
     try:
         publisher = ChannelPublisher(session_factory, settings, bot, tmdb_client=tmdb_client)
         post = await publisher.create_daily_premiere_short()
+        if post is None:
+            from bot.services.evening_delivery import publish_evening_short
+            post = await publish_evening_short(publisher)
         if post:
             logger.info(f"Ежедневный шортс успешно сформирован и опубликован (ID: {post.id}, тайтл: «{post.title}»).")
         else:

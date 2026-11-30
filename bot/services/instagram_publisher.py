@@ -180,6 +180,10 @@ def _build_caption(post: ChannelPost, settings: Settings) -> str:
         overview = overview[:377].rstrip() + "..."
 
     kind_ru = "Сериал" if post.media_type == "tv" else "Фильм"
+    if post.post_type == "evening_recommendation":
+        return (f"🍿 Кино на вечер: {raw_title}\n{kind_ru} · {post.network or ''}\n\n"
+                f"{overview}\n\nСохрани на вечер.\n#кинождун #кинонавечер #чтопосмотреть")[:2150]
+
     season_line = f" • {post.season_number} сезон" if (post.media_type == "tv" and post.season_number and post.season_number > 1) else ""
     clean_tag = re.sub(r"[^0-9A-Za-zА-Яа-яЁё_]", "", raw_title)[:35]
     tags = ["#кинождун", "#премьеры", "#трейлер", "#чтопосмотреть"]

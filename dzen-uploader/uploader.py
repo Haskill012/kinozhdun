@@ -205,6 +205,9 @@ def roll_description(path):
         url = "https://kinojdun.ru/?from=dzen"
     tag_title = "#" + re.sub(r"[^0-9A-Za-zА-Яа-яЁё]", "", title)[:24]
     kind_tag = "#сериалы" if info["media_type"] == "tv" else "#кино"
+    if re.match(r"^(movie|tv)_\d+_0_evening_", path.stem):
+        return (f"Кино на вечер: {title[:65]}. {info['network'][:30]}\n{url}\n"
+                f"#кинонавечер {kind_tag}")[:200]
     text = f"Премьера: {title}. Ждёте выход? Пишите в комментариях!\nТрекер: {url}\n{tag_title} #премьера {kind_tag}"
     if len(text) > 200:
         text = f"Премьера: {title}.\nТрекер выхода: {url}\n#премьера {kind_tag}"

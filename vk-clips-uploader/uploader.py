@@ -224,6 +224,13 @@ def upload_clip(path):
             f"Дата выхода, трейлер и напоминания в боте: {card_url}\n"
             f"{tag_title} #премьера #кино {kind_tag} #чтопосмотреть{net_tag}"
         )
+        if re.match(r"^(movie|tv)_\d+_0_evening_", path.stem):
+            description.fill(
+                f"Кино на вечер: {title} 🍿\n"
+                f"{info['network']}\n"
+                f"Карточка: {card_url}\n"
+                f"{tag_title} #кинонавечер {kind_tag} #чтопосмотреть"
+            )
 
         # Keep the clip on the community's main page, but do not duplicate the
         # existing independent Story publication.
