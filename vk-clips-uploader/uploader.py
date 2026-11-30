@@ -225,11 +225,13 @@ def upload_clip(path):
             f"{tag_title} #премьера #кино {kind_tag} #чтопосмотреть{net_tag}"
         )
         if re.match(r"^(movie|tv)_\d+_0_evening_", path.stem):
+            label = "Сериал на вечер" if info["media_type"] == "tv" else "Кино на вечер"
+            hashtag = "#" + label.lower().replace(" ", "")
             description.fill(
-                f"Кино на вечер: {title} 🍿\n"
+                f"{label}: {title} 🍿\n"
                 f"{info['network']}\n"
                 f"Карточка: {card_url}\n"
-                f"{tag_title} #кинонавечер {kind_tag} #чтопосмотреть"
+                f"{tag_title} {hashtag} {kind_tag} #чтопосмотреть"
             )
 
         # Keep the clip on the community's main page, but do not duplicate the

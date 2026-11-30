@@ -105,9 +105,11 @@ async def publish_evening_short(publisher, prepared=None):
         overview = " ".join(item["overview"].split())
         if len(overview) > 440:
             overview = overview[:437].rsplit(" ", 1)[0] + "…"
-        post_text = (f"🍿 <b>Кино на вечер: {escape(title)}</b>\n"
+        rubric = "Сериал на вечер" if kind == "tv" else "Кино на вечер"
+        hashtag = "#СериалНаВечер" if kind == "tv" else "#КиноНаВечер"
+        post_text = (f"🍿 <b>{rubric}: {escape(title)}</b>\n"
                      f"{'Сериал' if kind == 'tv' else 'Фильм'} · {escape(studio)}\n\n"
-                     f"{escape(overview)}\n\n#КиноНаВечер #КиноЖдун")
+                     f"{escape(overview)}\n\n{hashtag} #КиноЖдун")
         identity = sha256(f"{EVENING}:{kind}:{tmdb_id}".encode()).hexdigest()
         async with publisher.session_factory() as session:
             repo = Repository(session)
@@ -126,7 +128,7 @@ async def publish_evening_short(publisher, prepared=None):
                 await session.rollback()
                 logger.info("Рекомендация %s/%s зарегистрирована другим запуском.", kind, tmdb_id)
                 return None
-        logger.info("Выпуск «Кино на вечер» #%s: %s", post.id, title)
+        logger.info("Выпуск «%s» #%s: %s", rubric, post.id, title)
         await publisher.publish_post_by_id(post.id, prepared_video=path)
         # Season marker zero is reserved for recommendation captions by the two uploaders.
         staged = work / "scanners.mp4"

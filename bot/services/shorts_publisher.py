@@ -1069,10 +1069,12 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
                 f"{tag_title} #премьера #кино {kind_tag} #чтопосмотреть"
             )
             if post.post_type == "evening_recommendation":
+                label = "Сериал на вечер" if post.media_type == "tv" else "Кино на вечер"
+                hashtag = "#" + label.lower().replace(" ", "")
                 wall_msg = (
-                    f"🍿 Кино на вечер: {post.title}\n{post.network or ''}\n\n"
+                    f"🍿 {label}: {post.title}\n{post.network or ''}\n\n"
                     f"{desc_block}👉 Карточка: {card_url}\n\n"
-                    f"{tag_title} #кинонавечер {kind_tag} #чтопосмотреть"
+                    f"{tag_title} {hashtag} {kind_tag} #чтопосмотреть"
                 )
 
             attachment_str = ""

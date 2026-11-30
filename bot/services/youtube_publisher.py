@@ -171,11 +171,13 @@ def _build_metadata(post: ChannelPost, settings: Settings) -> dict[str, Any]:
         total_len += len(t) + 2
 
     if post.post_type == "evening_recommendation":
-        suffix = " — кино на вечер #Shorts"
+        label = "сериал на вечер" if post.media_type == "tv" else "кино на вечер"
+        hashtag = "#" + label.replace(" ", "")
+        suffix = f" — {label} #Shorts"
         yt_title = raw_title[:100 - len(suffix)].rstrip() + suffix
-        tags = ["КиноЖдун", raw_title[:100], "кино на вечер", kind_ru, "shorts"]
+        tags = ["КиноЖдун", raw_title[:100], label, kind_ru, "shorts"]
         description = (f"🍿 {raw_title}\n{kind_ru} · {post.network or ''}\n\n"
-                       f"{overview}\n\n{link_url}\n#shorts #кинождун #кинонавечер")[:4900]
+                       f"{overview}\n\n{link_url}\n#shorts #кинождун {hashtag}")[:4900]
 
     privacy = (getattr(settings, "YOUTUBE_PRIVACY_STATUS", None) or os.getenv("YOUTUBE_PRIVACY_STATUS") or "private").strip().lower()
     if privacy not in ("private", "unlisted", "public"):
