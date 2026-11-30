@@ -189,7 +189,8 @@ def card_overlay(film, beat, index, path):
     draw = ImageDraw.Draw(canvas)
     draw.rounded_rectangle((72, 139, 84, 183), radius=4, fill=LIME)
     draw.text((108, 161), "КиноЖдун", font=font(40), fill=WHITE, anchor="lm")
-    draw.text((108, 207), "КИНО НА ВЕЧЕР", font=font(27, "semibold"), fill=WHITE, anchor="lm")
+    badge = "СЕРИАЛ НА ВЕЧЕР" if film.get("media_type") == "tv" else "КИНО НА ВЕЧЕР"
+    draw.text((108, 207), badge, font=font(27, "semibold"), fill=WHITE, anchor="lm")
     has_meta = index == len(film["beats"]) - 2
     face, lines = fit(draw, beat["caption"].replace("\n", " "), 830, 3, 91 if has_meta else 86)
     line_height = round(face.size * 1.13)
@@ -459,7 +460,7 @@ def from_tmdb(item):
         words = sentences[1].split()
         caption = " ".join(words[:9]).rstrip(",;:…") + "…" if len(words) > 9 else sentences[1]
         beats.insert(1, {"caption": caption, "speech": sentences[1]})
-    return {"id": item["id"], "title": title, "beats": beats, "studio": studio,
+    return {"id": item["id"], "title": title, "beats": beats, "studio": studio, "media_type": item["media_type"],
             "label": f"{format_name.upper()}  ·  {studio}"}
 
 
