@@ -206,15 +206,24 @@ def _build_caption(post: ChannelPost, settings: Settings) -> str:
     return "\n".join(parts)[:2150]
 
 
-def _prepare_reel_video(source: Path, target: Path) -> None:
-    """Copy the video stream and normalize audio for Meta's Reels ingestion."""
+def _prepare_reel_video(source: Path, target: Path, *, canonical_video: bool = False) -> None:
+    """Normalize Reels audio and constrain the new full-screen preset for Meta."""
     from bot.services.shorts_publisher import FFMPEG_EXE
 
+    video_args = ["-c:v", "copy"]
+    if canonical_video:
+        video_args = [
+            "-vf", "fps=30,setsar=1,format=yuv420p",
+            "-c:v", "libx264", "-profile:v", "high", "-level:v", "4.1",
+            "-preset", "veryfast", "-threads", "2", "-g", "60",
+            "-b:v", "4M", "-maxrate", "5M", "-bufsize", "10M",
+        ]
     result = subprocess.run(
         [FFMPEG_EXE, "-nostdin", "-v", "error", "-i", str(source),
-         "-map", "0:v:0", "-map", "0:a:0", "-c:v", "copy",
-         "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(target)],
-        capture_output=True, text=True, timeout=60,
+         "-map", "0:v:0", "-map", "0:a:0", *video_args,
+         "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k",
+         "-movflags", "+faststart", str(target)],
+        capture_output=True, text=True, timeout=180 if canonical_video else 60,
     )
     if result.returncode != 0 or not target.is_file() or target.stat().st_size < 50_000:
         raise RuntimeError(f"Instagram MP4 normalization failed: {result.stderr.strip()[-300:]}")
@@ -287,7 +296,10 @@ class InstagramPublisher:
 
         try:
             normalized = Path(normalized_dir.name) / "reel.mp4"
-            await asyncio.to_thread(_prepare_reel_video, video_path, normalized)
+            await asyncio.to_thread(
+                _prepare_reel_video, video_path, normalized,
+                canonical_video=post.post_type == "evening_recommendation",
+            )
             video_path = normalized
             token = _load_effective_token(self.env_token)
             host = self._api_host(token)
