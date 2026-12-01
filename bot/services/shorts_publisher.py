@@ -713,11 +713,14 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
             logger.info("Найден готовый шортс в кэше: %s", target_path)
             return target_path
 
+        from bot.services.evening_trailer import render
+        from bot.services.premiere_trailer import HD_TRAILER_FORMAT, card_from_post
+
         # Если шортса нет в кэше, скачиваем официальный видео-трейлер
         work_dir = self.output_root / f"gen_{post.id}"
         work_dir.mkdir(parents=True, exist_ok=True)
 
-        trailer_raw = work_dir / "trailer_raw.mp4"
+        trailer_raw = work_dir / "trailer_hd.mp4"
         if not trailer_raw.exists() or trailer_raw.stat().st_size < 100_000:
             trailer_targets = []
             if post.trailer_url:
@@ -746,7 +749,7 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
             for target in trailer_targets:
                 logger.info("Скачивание трейлера для поста #%s: %s", post.id, target)
                 ydl_opts = {
-                    "format": "best[ext=mp4][height<=720]/bestvideo[ext=mp4][height<=720]+bestaudio[ext=m4a]/best[height<=720]/best",
+                    "format": HD_TRAILER_FORMAT,
                     "ffmpeg_location": FFMPEG_EXE,
                     "noprogress": True,
                     "outtmpl": str(trailer_raw),
@@ -797,132 +800,27 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
             )
             return None
 
-        # Определяем тип бейджа
-        if post.media_type == "tv":
-            badge = "🍿 КИНОЖДУН | НОВЫЙ СЕЗОН" if (post.season_number and post.season_number > 1) else "🍿 КИНОЖДУН | ПРЕМЬЕРА СЕРИАЛА"
-        else:
-            badge = "🍿 КИНОЖДУН | ПРЕМЬЕРА"
-
-        hook = f"ПРЕМЬЕРА: {post.title.upper()}!"
-        meta_date = format_date_ru(post.air_date) if post.air_date else "СКОРО"
-        meta_platform = post.network or "В КИНО"
-        meta_str = f"{meta_platform.upper()} • {meta_date.upper()}"
-        source_str = f"Кадры и звук: официальный промо-трейлер {post.network or ''}".strip()
-
-        # Оверлей
-        overlay_path = work_dir / "brand_overlay.png"
-        self.render_overlay(badge, hook, f"{post.title.upper()} ({post.air_date.year if post.air_date else datetime.now().year})", meta_str, source_str, overlay_path)
-
-        # Сценарий: законченные предложения + синхронные субтитры
-        overview_text = getattr(post, "overview", None)
-        if not overview_text and getattr(post, "payload", None):
-            try:
-                p_data = json.loads(post.payload)
-                if isinstance(p_data, dict):
-                    overview_text = p_data.get("overview")
-            except Exception:
-                pass
-        if not overview_text:
-            overview_text = f"Долгожданная премьера проекта {post.title}."
-
-        raw_sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", overview_text.strip()) if s.strip()]
-        chosen_story = []
-        word_budget = 0
-        for sent in raw_sentences:
-            w_cnt = len(sent.split())
-            if chosen_story and word_budget + w_cnt > 24:
-                break
-            chosen_story.append(sent)
-            word_budget += w_cnt
-            if word_budget >= 14:
-                break
-        if not chosen_story:
-            words = overview_text.split()
-            chosen_story = [" ".join(words[:18]).rstrip(",;:") + "."]
-        story_text = " ".join(chosen_story)
-
-        # Разбиваем сюжет на 2-строчные визуальные карточки субтитров (~7 слов на карточку)
-        story_words = story_text.split()
-        story_chunks = [story_words[i:i + 7] for i in range(0, len(story_words), 7)]
-        story_cards = []
-        for chunk in story_chunks:
-            half = max(1, (len(chunk) + 1) // 2)
-            l1 = " ".join(chunk[:half])
-            l2 = " ".join(chunk[half:])
-            story_cards.append({
-                "line1": l1,
-                "line2": l2,
-                "highlight": "",
-            })
-
-        selector = abs(int(getattr(post, "id", 0) or getattr(post, "tmdb_id", 0) or 0))
-
-        if post.media_type == "tv":
-            if post.season_number and post.season_number > 1:
-                openings = [
-                    ("Возвращение, которого ждали —", f"новый сезон «{post.title}»!", f"Возвращение, которого ждали — новый сезон {post.title}!"),
-                    ("Продолжение истории", f"уже близко — «{post.title}»!", f"Продолжение истории уже близко — {post.title}!"),
-                    ("Новый сезон любимого", f"сериала — «{post.title}»!", f"Новый сезон любимого сериала — {post.title}!"),
-                ]
-            else:
-                openings = [
-                    ("Новый сериал, который", f"стоит увидеть — «{post.title}»!", f"Новый сериал, который стоит увидеть — {post.title}!"),
-                    ("Свежая сериальная", f"новинка — «{post.title}»!", f"Свежая сериальная новинка — {post.title}!"),
-                    ("Ищете новый сериал?", f"Присмотритесь к «{post.title}»!", f"Ищете новый сериал на вечер? Присмотритесь к {post.title}!"),
-                ]
-        else:
-            openings = [
-                ("Главная кинопремьера,", f"которую ждут — «{post.title}»!", f"Главная кинопремьера, которую ждут — {post.title}!"),
-                ("Что посмотреть скоро?", f"Обратите внимание на «{post.title}»!", f"Что посмотреть скоро? Обратите внимание на {post.title}!"),
-                ("Этот фильм стоит добавить", f"в список ожидания — «{post.title}»!", f"Этот фильм стоит добавить в список ожидания — {post.title}!"),
-                ("Новая громкая история", f"на подходе — «{post.title}»!", f"Новая громкая история на подходе — {post.title}!"),
-            ]
-
-        endings = [
-            ("Добавьте в КиноЖдун —", "бот напомнит о выходе!", "Добавьте в КиноЖдун — бот напомнит в день выхода."),
-            ("Сохраните на kinojdun.ru,", "чтобы не пропустить!", "Чтобы не пропустить релиз, сохраните его на КиноЖдуне."),
-            ("Включите уведомление", "в боте КиноЖдун!", "Уведомление о выходе можно включить в боте КиноЖдун."),
-            ("Отслеживайте премьеру", "в боте КиноЖдун!", "Отслеживайте премьеру в боте КиноЖдун — ссылка в описании."),
-        ]
-
-        open_l1, open_l2, open_text = openings[selector % len(openings)]
-        end_l1, end_l2, end_text = endings[selector % len(endings)]
-
-        # Формируем 4 слитных смысловых блока: речь диктора не прерывается посреди предложения,
-        # а субтитры плавно сменяются карточками внутри каждого блока.
-        script = [
-            {
-                "text": open_text,
-                "highlight": post.title,
-                "cards": [{"line1": open_l1, "line2": open_l2, "highlight": post.title}],
-            },
-            {
-                "text": story_text,
-                "cards": story_cards,
-            },
-            {
-                "text": f"Релиз состоится {meta_date} на {meta_platform}.",
-                "highlight": meta_date,
-                "cards": [{"line1": f"{meta_platform.upper()}:", "line2": f"Премьера {meta_date}!", "highlight": meta_date}],
-            },
-            {
-                "text": end_text,
-                "highlight": "КиноЖдун",
-                "cards": [{"line1": end_l1, "line2": end_l2, "highlight": "КиноЖдун"}],
-            },
-        ]
-
-        voice_wav, ass_path, dur = await self.generate_narration_and_subtitles(script, work_dir)
-        shots = []
-
         staged_path = work_dir / "export.partial.mp4"
-        logger.info("Монтаж и композитинг шортса для поста #%s...", post.id)
-        await asyncio.to_thread(self.assemble_short_video, trailer_raw, overlay_path, voice_wav, ass_path, shots, dur, staged_path)
+        logger.info("Полноэкранный монтаж премьерного шортса #%s.", post.id)
+        await asyncio.to_thread(render, card_from_post(post), trailer_raw, staged_path, None)
         if not await asyncio.to_thread(self.validate_short, staged_path):
             logger.error("Экспорт шортса #%s не прошёл проверку", post.id)
             return None
+
+        thumbnail = work_dir / "shorts_poster.jpg"
+        try:
+            await asyncio.to_thread(
+                subprocess.run,
+                [FFMPEG_EXE, "-nostdin", "-loglevel", "error", "-y", "-i", str(staged_path),
+                 "-ss", "1", "-frames:v", "1", "-vf", "scale=180:320", str(thumbnail)],
+                check=True, timeout=30,
+            )
+            thumbnail.replace(target_path.with_suffix(".jpg"))
+        except (OSError, subprocess.SubprocessError):
+            logger.warning("Не удалось сделать обложку премьерного шортса #%s.", post.id)
+
         staged_path.replace(target_path)
-        logger.info("Шортс успешно сгенерирован и сохранён: %s", target_path)
+        logger.info("Премьерный шортс сохранён: %s", target_path)
         return target_path
 
     async def publish_to_telegram(
@@ -1068,6 +966,14 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
                 f"🤖 Telegram-бот: https://t.me/kinojdun_bot\n\n"
                 f"{tag_title} #премьера #кино {kind_tag} #чтопосмотреть"
             )
+            if post.post_type == "premiere":
+                release_note = (f"📅 В России: {format_date_ru(post.air_date)}" if post.air_date
+                                else "Дата выхода в России не подтверждена")
+                if post.network:
+                    release_note += f" · {post.network}"
+                wall_msg = (f"🍿 ПРЕМЬЕРА: {post.title}\n\n{release_note}\n\n"
+                            f"{desc_block}👉 Карточка и трейлер: {card_url}\n\n"
+                            f"{tag_title} #премьера {kind_tag} #чтопосмотреть")
             if post.post_type == "evening_recommendation":
                 label = "Сериал на вечер" if post.media_type == "tv" else "Кино на вечер"
                 hashtag = "#" + label.lower().replace(" ", "")

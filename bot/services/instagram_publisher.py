@@ -195,7 +195,10 @@ def _build_caption(post: ChannelPost, settings: Settings) -> str:
 
     parts = [
         f"🍿 {raw_title} ({year_str}){season_line}",
-        f"{kind_ru} • {platform} • Премьера: {date_str}",
+        (f"{kind_ru} • Премьера в России: {date_str}" + (f" • {post.network}" if post.network else "")
+         if post.post_type == "premiere" and post.air_date
+         else f"{kind_ru} • Дата выхода в России не подтверждена" if post.post_type == "premiere"
+         else f"{kind_ru} • {platform} • Премьера: {date_str}"),
     ]
     if overview:
         parts.extend(["", overview])
@@ -300,7 +303,7 @@ class InstagramPublisher:
             normalized = Path(normalized_dir.name) / "reel.mp4"
             await asyncio.to_thread(
                 _prepare_reel_video, video_path, normalized,
-                canonical_video=post.post_type == "evening_recommendation",
+                canonical_video=post.post_type in ("premiere", "evening_recommendation"),
             )
             video_path = normalized
             token = _load_effective_token(self.env_token)

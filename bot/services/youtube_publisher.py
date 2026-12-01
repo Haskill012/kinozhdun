@@ -131,7 +131,10 @@ def _build_metadata(post: ChannelPost, settings: Settings) -> dict[str, Any]:
 
     desc_parts = [
         f"🍿 {raw_title} ({year_str}){season_line}",
-        f"{kind_ru} • {platform} • Премьера: {date_str}",
+        (f"{kind_ru} • Премьера в России: {date_str}" + (f" • {post.network}" if post.network else "")
+         if post.post_type == "premiere" and post.air_date
+         else f"{kind_ru} • Дата выхода в России не подтверждена" if post.post_type == "premiere"
+         else f"{kind_ru} • {platform} • Премьера: {date_str}"),
     ]
     if overview:
         desc_parts.extend(["", overview])

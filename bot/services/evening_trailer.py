@@ -189,25 +189,34 @@ def card_overlay(film, beat, index, path):
     draw = ImageDraw.Draw(canvas)
     draw.rounded_rectangle((72, 139, 84, 183), radius=4, fill=LIME)
     draw.text((108, 161), "КиноЖдун", font=font(40), fill=WHITE, anchor="lm")
-    badge = "СЕРИАЛ НА ВЕЧЕР" if film.get("media_type") == "tv" else "КИНО НА ВЕЧЕР"
+    badge = film.get("badge") or ("СЕРИАЛ НА ВЕЧЕР" if film.get("media_type") == "tv" else "КИНО НА ВЕЧЕР")
     draw.text((108, 207), badge, font=font(27, "semibold"), fill=WHITE, anchor="lm")
     has_meta = index == len(film["beats"]) - 2
+    release = film.get("release") if has_meta else None
     face, lines = fit(draw, beat["caption"].replace("\n", " "), 830, 3, 91 if has_meta else 86)
     line_height = round(face.size * 1.13)
-    y = (1446 if has_meta else 1490) - line_height * len(lines)
+    bottom = 1350 if release else (1446 if has_meta else 1490)
+    y = bottom - line_height * len(lines)
     draw.rounded_rectangle((72, y - 32, 137, y - 25), radius=3, fill=LIME)
     for line in lines:
         draw.text((73, y + 3), line, font=face, fill="#0c1010", anchor="lt")
         draw.text((72, y), line, font=face, fill=WHITE, anchor="lt")
         y += line_height
-    if has_meta:
+    if release:
+        release_face, lines = fit(draw, release.upper(), 830, 1, 105)
+        draw.text((69, 1370), lines[0], font=release_face, fill=LIME, anchor="lt")
+    if has_meta and film.get("label"):
         studio_face, lines = fit(draw, film["label"], 825, 2, 39)
         for number, line in enumerate(lines):
-            draw.text((75, 1480 + number * (studio_face.size + 6)), line, font=studio_face,
-                      fill=LIME, anchor="lt")
+            baseline = 1508 if release else 1480
+            draw.text((75, baseline + number * (studio_face.size + 6)), line, font=studio_face,
+                      fill=WHITE if release else LIME, anchor="lt")
     if index in (0, len(film["beats"]) - 1):
-        draw.rounded_rectangle((72, 1534, 358, 1614), radius=40, fill=LIME)
-        draw.text((107, 1574), "Подпишись  →", font=font(32, "semibold"), fill="#151910", anchor="lm")
+        button = film.get("cta", "Подпишись") + "  →"
+        button_font = font(32, "semibold")
+        width = max(286, round(draw.textlength(button, font=button_font)) + 72)
+        draw.rounded_rectangle((72, 1534, 72 + width, 1614), radius=40, fill=LIME)
+        draw.text((107, 1574), button, font=button_font, fill="#151910", anchor="lm")
     canvas.save(path)
 
 
@@ -360,14 +369,14 @@ def render(film, trailer, target, speech_directory):
     return length
 
 
-def download_trailer(url, target):
+def download_trailer(url, target, *, format_selector=None):
     if urlsplit(url).scheme != "https" or urlsplit(url).hostname not in TRAILER_HOSTS:
         raise ValueError("Expected an official YouTube trailer URL from TMDB.")
     from yt_dlp import YoutubeDL
     from yt_dlp.utils import DownloadError
 
     options = {
-        "format": (f"bv[height>={MIN_TRAILER_HEIGHT}][height<=2160]+ba/"
+        "format": format_selector or (f"bv[height>={MIN_TRAILER_HEIGHT}][height<=2160]+ba/"
                    f"b[height>={MIN_TRAILER_HEIGHT}][height<=2160]"),
         "outtmpl": str(target), "merge_output_format": "mp4", "ffmpeg_location": encoder(),
         "quiet": True, "noprogress": True, "noplaylist": True, "socket_timeout": 15, "retries": 1,

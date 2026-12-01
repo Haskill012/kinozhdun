@@ -2,6 +2,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 """Сервис автоматической публикации значимых новостей в Telegram-канал «Кинождун 🍿»."""
 
+import asyncio
 import datetime
 import hashlib
 import json
@@ -303,6 +304,8 @@ class ChannelPublisher:
                 thumb_input = None
                 if poster_path and Path(poster_path).exists():
                     thumb_input = FSInputFile(poster_path)
+                elif v_path.with_suffix('.jpg').exists():
+                    thumb_input = FSInputFile(str(v_path.with_suffix('.jpg')))
                 elif (v_path.parent / "shorts_poster.jpg").exists():
                     thumb_input = FSInputFile(str(v_path.parent / "shorts_poster.jpg"))
 
@@ -533,6 +536,34 @@ class ChannelPublisher:
             if not await repo.claim_channel_post(post_id):
                 return False
             await session.commit()
+
+            if post.post_type == "premiere":
+                from bot.services.premiere_trailer import post_payload, russian_release
+
+                payload = post_payload(post)
+                ru_date, ru_platform = await asyncio.to_thread(
+                    russian_release, payload, post.media_type, post.tmdb_id,
+                )
+                if ru_date:
+                    payload["ru_release_date"] = ru_date.isoformat()
+                    payload["ru_platform"] = ru_platform
+                else:
+                    payload.pop("ru_release_date", None)
+                    payload.pop("ru_platform", None)
+                # This row describes the published regional announcement; the
+                # candidate catalogue and the deduplication key are unchanged.
+                post.air_date = ru_date
+                post.network = ru_platform
+                post.payload = json.dumps(payload, ensure_ascii=False)
+                post.post_text = format_channel_post_text(
+                    title=post.title, tmdb_id=post.tmdb_id, media_type=post.media_type,
+                    event_type=post.event_type, season_number=post.season_number,
+                    air_date=ru_date, network=ru_platform, overview=payload.get("overview"),
+                    trailer_url=post.trailer_url, site_url=self.settings.SITE_BASE_URL,
+                )
+                if ru_date is None:
+                    post.post_text += "\n\nДата выхода в России пока не подтверждена."
+                await session.commit()
 
             post_text = post.post_text or format_channel_post_text(
                 title=post.title,
