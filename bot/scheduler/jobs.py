@@ -233,11 +233,18 @@ async def daily_shorts_job(
     try:
         publisher = ChannelPublisher(session_factory, settings, bot, tmdb_client=tmdb_client)
         post = await publisher.create_daily_premiere_short()
-        if post is None:
+        if post is None or post.status != "published":
+            if post is not None:
+                logger.warning(
+                    "Премьерный шортс #%s не опубликован (статус: %s), запускаю резервный сценарий.",
+                    post.id, post.status,
+                )
             from bot.services.evening_delivery import publish_evening_short
             post = await publish_evening_short(publisher)
-        if post:
+        if post and post.status == "published":
             logger.info(f"Ежедневный шортс успешно сформирован и опубликован (ID: {post.id}, тайтл: «{post.title}»).")
+        elif post:
+            logger.error("Шортс #%s не опубликован (статус: %s).", post.id, post.status)
         else:
             logger.info("Кандидатов для ежедневного шортса не найдено или шортс на сегодня уже опубликован.")
     except Exception as e:

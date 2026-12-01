@@ -601,7 +601,8 @@ class ChannelPublisher:
 
             requires_video = post.post_type in ("premiere", "evening_recommendation")
             if requires_video and not video_path:
-                await repo.update_channel_post_status(post_id, "failed")
+                # Safe to retry: no delivery attempt has happened yet.
+                await repo.update_channel_post_status(post_id, "generation_failed")
                 await session.commit()
                 logger.error("Пост #%s пропущен: проверенный видеофайл отсутствует.", post_id)
                 return False
@@ -1261,6 +1262,12 @@ class ChannelPublisher:
                 if existing_post is None:
                     break
                 logger.info("Шортс #%s уже существует (статус: %s).", existing_post.id, existing_post.status)
+                if existing_post.status == "generation_failed" and self.settings.CHANNEL_AUTO_PUBLISH:
+                    await repo.update_channel_post_status(existing_post.id, "pending")
+                    await session.commit()
+                    if await self.publish_post_by_id(existing_post.id):
+                        await session.refresh(existing_post)
+                        return existing_post
                 if existing_post.status in ("pending", "approved") and self.settings.CHANNEL_AUTO_PUBLISH:
                     if await self.publish_post_by_id(existing_post.id):
                         await session.refresh(existing_post)
