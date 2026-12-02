@@ -1,0 +1,16 @@
+services:
+  rutube-uploader:
+    build: .
+    container_name: kinojdun_rutube_uploader
+    restart: unless-stopped
+    init: true
+    shm_size: 512mb
+    mem_limit: 700m
+    cpus: 1.0
+    environment:
+      RUTUBE_SCAN_SECONDS: "180"
+    volumes:
+      - ./uploader.py:/app/uploader.py:ro
+      - ./data:/data
+      - /srv/apps/kinozhdun-c909279/output/autonomous_shorts:/shorts:ro
+      - /srv/apps/kinozhdun/data:/kino-data:ro

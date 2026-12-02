@@ -266,6 +266,7 @@ def record_snapshots(
     data_dir: Path,
     *,
     yt: dict | None = None,
+    rt: dict | None = None,
     vk_members: int | None = None,
     vk_clips: list[dict] | None = None,
     ig: dict | None = None,
@@ -279,6 +280,8 @@ def record_snapshots(
 
     if yt and yt.get("ok"):
         rows_to_write.append((now_ts, "yt", *_agg_platform(yt.get("videos") or [], yt.get("followers"))))
+    if rt and rt.get("ok"):
+        rows_to_write.append((now_ts, "rt", *_agg_platform(rt.get("videos") or [], rt.get("followers"))))
     if vk_clips is not None and (vk_clips or vk_members is not None):
         rows_to_write.append((now_ts, "vk", *_agg_platform(vk_clips, vk_members)))
     if ig and ig.get("ok"):
