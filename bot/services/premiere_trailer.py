@@ -78,9 +78,21 @@ def make_card(title, media_type, overview, *, ru_release_date=None, ru_platform=
         release_line = f"Премьера в России — {release}."
     else:
         release = "Скоро"
-        release_line = "Дата выхода в России пока не подтверждена."
+        release_line = ""
     sentences = re.split(r"(?<=[.!?])\s+", " ".join((overview or "").split()))
-    premise = next((sentence for sentence in sentences if 4 <= len(sentence.split()) <= 28), "")
+    premise_parts = []
+    premise_words = 0
+    for sentence in sentences:
+        count = len(sentence.split())
+        if count < 4:
+            continue
+        if premise_parts and premise_words + count > 55:
+            break
+        premise_parts.append(sentence)
+        premise_words += count
+        if premise_words >= 35 or len(premise_parts) >= 3:
+            break
+    premise = " ".join(premise_parts)
     has_premise = bool(premise)
     if has_premise:
         words = premise.split()
@@ -88,19 +100,18 @@ def make_card(title, media_type, overview, *, ru_release_date=None, ru_platform=
         if len(words) > 13:
             teaser += "…"
     else:
-        premise = f"{display_title}. {release_line}"
+        premise = display_title + "."
         teaser = f"{display_title}\n{release}"
     spoken_title = f"{title}. Сезон {season}." if returning else f"{title}."
     beats = [
         {"caption": teaser, "speech": premise},
-        {"caption": display_title, "speech": f"{spoken_title} {release_line}" if has_premise
-         else spoken_title},
+        {"caption": display_title, "speech": " ".join(part for part in (spoken_title, release_line) if part)},
         {"caption": "Не пропусти премьеру", "speech": "Поставь напоминание в Кинождуне, чтобы не пропустить премьеру."},
     ]
     return {
         "title": title, "media_type": media_type, "badge": badge, "release": release,
         "label": (" · ".join(part.upper() for part in ("Россия", ru_platform) if part) if ru_release_date
-                  else "ДАТА ВЫХОДА В РОССИИ НЕ ПОДТВЕРЖДЕНА"),
+                  else "СКОРО"),
         "cta": "Поставь напоминание", "beats": beats,
     }
 
