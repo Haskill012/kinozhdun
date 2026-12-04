@@ -120,6 +120,23 @@ def speech_kit(text):
     return bytes(pcm)
 
 
+def narrate(text):
+    """Retry only the provider's length rejection, keeping every word and its order."""
+    try:
+        return speech_kit(text)
+    except RuntimeError as exc:
+        if "too long text" not in str(exc).lower():
+            raise
+        stops = [m.end() for m in re.finditer(r"(?<=[.!?])\s+", text)]
+        if not stops:
+            stops = [m.end() for m in re.finditer(r"\s+", text)]
+        stops = [offset for offset in stops if 0 < offset < len(text)]
+        if not stops:
+            raise
+    split = min(stops, key=lambda i: abs(i - len(text) / 2))
+    return narrate(text[:split].rstrip()) + narrate(text[split:].lstrip())
+
+
 def prepare_audio(beats, path, cache):
     lengths = []
     with wave.open(str(path), "wb") as output:
@@ -131,7 +148,7 @@ def prepare_audio(beats, path, cache):
                         raise ValueError("Cached SpeechKit clips must be 48 kHz mono PCM16 WAV.")
                     pcm = source.readframes(source.getnframes())
             else:
-                pcm = speech_kit(beat["speech"])
+                pcm = narrate(beat["speech"])
             if len(pcm) < 2000 or len(pcm) % 2:
                 raise ValueError(f"Invalid SpeechKit audio for block {index + 1}.")
             lead = round((0.08 if index == 0 else 0.10) * SAMPLE_RATE)
