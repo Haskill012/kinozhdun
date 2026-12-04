@@ -232,6 +232,11 @@ async def daily_shorts_job(
     logger.info("Запуск ежедневной генерации премьерного шортса...")
     try:
         publisher = ChannelPublisher(session_factory, settings, bot, tmdb_client=tmdb_client)
+        from bot.services.shorts_slot import publish_reserved_slot
+        reserved, post = await publish_reserved_slot(publisher)
+        if reserved:
+            logger.info("Результат зарезервированного слота: %s", getattr(post, "status", None))
+            return
         post = await publisher.create_daily_premiere_short()
         if post is None or post.status != "published":
             if post is not None:

@@ -14,6 +14,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Копирование исходного кода приложения
 COPY bot/ ./bot/
+COPY scenora/guide.wav ./scenora/guide.wav
 COPY website/ ./website/
 COPY shared/ ./shared/
 COPY max_bot/ ./max_bot/

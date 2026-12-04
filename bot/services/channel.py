@@ -576,7 +576,7 @@ class ChannelPublisher:
                 trailer_url=post.trailer_url,
             )
 
-            reply_markup = None if post.post_type == "evening_recommendation" else channel_post_keyboard(
+            reply_markup = channel_post_keyboard(
                 post_id=post.id,
                 bot_username=self.settings.BOT_USERNAME,
                 title=post.title,

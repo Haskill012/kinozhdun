@@ -191,7 +191,7 @@ def card_overlay(film, beat, index, path):
     draw.text((108, 161), "КиноЖдун", font=font(40), fill=WHITE, anchor="lm")
     badge = film.get("badge") or ("СЕРИАЛ НА ВЕЧЕР" if film.get("media_type") == "tv" else "КИНО НА ВЕЧЕР")
     draw.text((108, 207), badge, font=font(27, "semibold"), fill=WHITE, anchor="lm")
-    has_meta = index == len(film["beats"]) - 2
+    has_meta = index == len(film["beats"]) - (1 if film.get("scenora") else 2)
     release = film.get("release") if has_meta else None
     face, lines = fit(draw, beat["caption"].replace("\n", " "), 830, 3, 91 if has_meta else 86)
     line_height = round(face.size * 1.13)
@@ -211,7 +211,7 @@ def card_overlay(film, beat, index, path):
             baseline = 1508 if release else 1480
             draw.text((75, baseline + number * (studio_face.size + 6)), line, font=studio_face,
                       fill=WHITE if release else LIME, anchor="lt")
-    if index in (0, len(film["beats"]) - 1):
+    if not film.get("scenora") and index in (0, len(film["beats"]) - 1):
         button = film.get("cta", "Подпишись") + "  →"
         button_font = font(32, "semibold")
         width = max(286, round(draw.textlength(button, font=button_font)) + 72)
@@ -329,6 +329,9 @@ def render_piece(trailer, overlay, path, start, center, frames, has_audio):
 
 
 def render(film, trailer, target, speech_directory):
+    guide_enabled = os.environ.get("SCENORA_GUIDE_ENABLED") == "1"
+    if guide_enabled:
+        film = {**film, "scenora": True, "beats": film["beats"][:-1]}
     target.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=target.parent) as directory:
         work = Path(directory)
@@ -365,7 +368,13 @@ def render(film, trailer, target, speech_directory):
                "-t", f"{length:.6f}", "-ar", 48000, "-ac", 2, "-c:a", "aac", "-b:a", "192k",
                "-movflags", "+faststart", staged, timeout=240)
         ffmpeg("-loglevel", "error", "-xerror", "-i", staged, "-f", "null", "-", timeout=90)
-        staged.replace(target)
+        if guide_enabled:
+            from bot.services.scenora_guide import append_guide
+            finished = work / "guided.mp4"
+            length = append_guide(film, staged, length, trailer, timing, finished)
+            finished.replace(target)
+        else:
+            staged.replace(target)
     return length
 
 

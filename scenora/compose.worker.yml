@@ -1,0 +1,13 @@
+services:
+  renderer:
+    image: selenium/standalone-chrome@sha256:fbce10ba3f369aa6d3c122a4cab9b7e72af2e80ac45f5e6c306f05b2ff83e270
+    restart: unless-stopped
+    network_mode: none
+    init: true
+    cpus: 1.0
+    mem_limit: 720m
+    shm_size: 128m
+    entrypoint: ["python3", "/renderer/worker.py"]
+    volumes:
+      - ./:/renderer:ro
+      - ${SCENORA_QUEUE:?absolute queue directory required}:/queue
