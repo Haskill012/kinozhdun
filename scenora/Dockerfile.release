@@ -4,3 +4,4 @@ COPY bot/scheduler/jobs.py /app/bot/scheduler/jobs.py
 COPY bot/services/ /app/bot/services/
 COPY guide.wav /app/scenora/guide.wav
 ENV SCENORA_GUIDE_ENABLED=1
+COPY bot/services/premiere_trailer.py /app/bot/services/premiere_trailer.py
