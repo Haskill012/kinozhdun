@@ -139,7 +139,6 @@ def narrate(text):
 
 def prepare_audio(beats, path, cache, *, outro_seconds=0, tempo=1):
     lengths = []
-    timings = []
     with wave.open(str(path), "wb") as output:
         output.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
         for index, beat in enumerate(beats):
@@ -165,63 +164,7 @@ def prepare_audio(beats, path, cache, *, outro_seconds=0, tempo=1):
             audio_frames = video_frames * (SAMPLE_RATE // FPS)
             output.writeframesraw(bytes(lead * 2) + pcm + bytes((audio_frames - lead) * 2 - len(pcm)))
             lengths.append(video_frames)
-            timings.append({"speech": "" if beat.get("is_title") else beat["speech"], "lead": lead / SAMPLE_RATE,
-                            "spoken": len(pcm) / (2 * SAMPLE_RATE)})
-    return lengths, timings
-
-
-def ass_timestamp(seconds):
-    centis = round(seconds * 100)
-    hours, centis = divmod(centis, 360000)
-    minutes, centis = divmod(centis, 6000)
-    secs, centis = divmod(centis, 100)
-    return f"{hours}:{minutes:02}:{secs:02}.{centis:02}"
-
-
-# ASS with explicit PlayRes matching the canvas: SRT conversion would keep the
-# default 384x288 PlayRes, so margins/font size would scale unpredictably.
-ASS_HEADER = (
-    "[Script Info]\n"
-    "ScriptType: v4.00+\n"
-    "PlayResX: 1080\n"
-    "PlayResY: 1920\n"
-    "ScaledBorderAndShadow: yes\n"
-    "WrapStyle: 2\n"
-    "\n"
-    "[V4+ Styles]\n"
-    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, "
-    "OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, "
-    "ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, "
-    "MarginL, MarginR, MarginV, Encoding\n"
-    "Style: Sub,Segoe UI,54,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,"
-    "-1,0,0,0,100,100,0,0,1,3.5,0,2,70,70,220,1\n"
-    "\n"
-    "[Events]\n"
-    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
-)
-
-
-def write_subtitles(timings, lengths, path):
-    """Burn-in cues of up to 4 words, spread across each beat's spoken time."""
-    entries = []
-    offset = 0.0
-    for timing, frames in zip(timings, lengths):
-        words = timing["speech"].split()
-        chunks = [" ".join(words[i:i + 4]) for i in range(0, len(words), 4)]
-        weights = [max(1, len(chunk)) for chunk in chunks]
-        total = sum(weights)
-        start = offset + timing["lead"]
-        for chunk, weight in zip(chunks, weights):
-            end = start + timing["spoken"] * weight / total
-            entries.append((start, end, chunk))
-            start = end
-        offset += frames / FPS
-    with open(path, "w", encoding="utf-8") as ass:
-        ass.write(ASS_HEADER)
-        for start, end, chunk in entries:
-            chunk = chunk.replace("\n", " ").replace("\\", "")
-            ass.write(f"Dialogue: 0,{ass_timestamp(start)},{ass_timestamp(end)},"
-                      f"Sub,,0,0,0,,{chunk}\n")
+    return lengths
 
 
 @lru_cache(maxsize=48)
@@ -434,9 +377,9 @@ def render(film, trailer, target, speech_directory):
         voice = work / "voice.wav"
         beats = film["beats"]
         timing = inspect_trailer(trailer)
-        lengths, timings = prepare_audio(beats, voice, speech_directory,
-                                         outro_seconds=0 if guide_enabled else outro_seconds,
-                                         tempo=EVENING_TEMPO if is_evening and speech_directory is None else 1)
+        lengths = prepare_audio(beats, voice, speech_directory,
+                                outro_seconds=0 if guide_enabled else outro_seconds,
+                                tempo=EVENING_TEMPO if is_evening and speech_directory is None else 1)
         length = sum(lengths) / FPS
         if is_evening and speech_directory is None and length < MIN_EVENING_SECONDS:
             raise ValueError(f"Evening narration is too short ({length:.2f}s).")
@@ -463,30 +406,13 @@ def render(film, trailer, target, speech_directory):
                f"[duck][voice]amix=inputs=2:normalize=0,afade=t=out:"
                f"st={length - (0 if guide_enabled else outro_seconds) - 0.32:.3f}:d=0.32,"
                "loudnorm=I=-15:TP=-1.5:LRA=8[a]")
-        # Burned subtitles keep the voiceover readable on muted autoplay.
-        cues = work / "subtitles.ass"
-        write_subtitles(timings, lengths, cues)
-        video_chain = (f"[0:v]setpts=N/(30*TB),tpad=stop_mode=clone:stop_duration=0.45,"
-                       f"subtitles={cues.name}[base]")
-        end_card_input = []
-        if outro_seconds and not guide_enabled:
-            from bot.services.shorts_outro import end_card
-            card_png = work / "end-card.png"
-            end_card(card_png)
-            end_card_input = ["-loop", "1", "-t", f"{outro_seconds}", "-i", card_png]
-            start = length - outro_seconds
-            video_chain += (f";[2:v]format=rgba,fade=in:st=0:d=0.3:alpha=1,"
-                            f"setpts=PTS+{start:.3f}/TB[card];"
-                            f"[base][card]overlay=0:0:eof_action=pass[v]")
-        else:
-            video_chain = video_chain.replace("[base]", "[v]")
         staged = work / "staged.mp4"
         ffmpeg("-loglevel", "error", "-f", "concat", "-safe", 0, "-i", playlist, "-i", voice,
-               *end_card_input,
-               "-filter_complex", f"{mix};{video_chain}", "-map", "[v]", "-map", "[a]",
+               "-filter_complex", mix, "-map", "0:v", "-map", "[a]",
+               "-vf", "setpts=N/(30*TB),tpad=stop_mode=clone:stop_duration=0.45",
                "-c:v", "libx264", "-preset", "fast", "-crf", 15, "-threads", 2,
                "-t", f"{length:.6f}", "-ar", 48000, "-ac", 2, "-c:a", "aac", "-b:a", "192k",
-               "-movflags", "+faststart", staged.resolve(), cwd=work, timeout=240)
+               "-movflags", "+faststart", staged, timeout=240)
         ffmpeg("-loglevel", "error", "-xerror", "-i", staged, "-f", "null", "-", timeout=90)
         if guide_enabled:
             from bot.services.scenora_guide import append_guide
