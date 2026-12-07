@@ -28,10 +28,11 @@ WHITE = "#fffdf6"
 ROOT = Path(__file__).resolve().parent
 TRAILER_HOSTS = {"youtu.be", "www.youtube.com", "youtube.com"}
 MIN_TRAILER_HEIGHT = 1080
+# Openings lead straight into the title reveal on the final beat; every phrase
+# must read naturally with the title following it immediately.
 OPENINGS = (
-    "На вечер — {format}.",
     "Если выбираешь, что посмотреть сегодня, вот вариант.",
-    "Вот с чего начинается сегодняшняя рекомендация.",
+    "Итак, сегодняшняя рекомендация.",
     "Если такой сюжет зацепил, вот название.",
 )
 
@@ -137,7 +138,7 @@ def narrate(text):
     return narrate(text[:split].rstrip()) + narrate(text[split:].lstrip())
 
 
-def prepare_audio(beats, path, cache):
+def prepare_audio(beats, path, cache, *, outro_seconds=0):
     lengths = []
     with wave.open(str(path), "wb") as output:
         output.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
@@ -153,6 +154,8 @@ def prepare_audio(beats, path, cache):
                 raise ValueError(f"Invalid SpeechKit audio for block {index + 1}.")
             lead = round((0.08 if index == 0 else 0.10) * SAMPLE_RATE)
             tail = round((0.75 if index == len(beats) - 1 else 0.18) * SAMPLE_RATE)
+            if index == len(beats) - 1:
+                tail += outro_seconds * SAMPLE_RATE
             # Align visual and audio boundaries on 30 fps frames.
             video_frames = math.ceil((lead + len(pcm) // 2 + tail) * FPS / SAMPLE_RATE)
             audio_frames = video_frames * (SAMPLE_RATE // FPS)
@@ -208,7 +211,7 @@ def card_overlay(film, beat, index, path):
     draw.text((108, 161), "КиноЖдун", font=font(40), fill=WHITE, anchor="lm")
     badge = film.get("badge") or ("СЕРИАЛ НА ВЕЧЕР" if film.get("media_type") == "tv" else "КИНО НА ВЕЧЕР")
     draw.text((108, 207), badge, font=font(27, "semibold"), fill=WHITE, anchor="lm")
-    has_meta = index == len(film["beats"]) - (1 if film.get("scenora") else 2)
+    has_meta = index == len(film["beats"]) - (2 if film.get("cta") and not film.get("scenora") else 1)
     release = film.get("release") if has_meta else None
     face, lines = fit(draw, beat["caption"].replace("\n", " "), 830, 3, 91 if has_meta else 86)
     line_height = round(face.size * 1.13)
@@ -228,8 +231,8 @@ def card_overlay(film, beat, index, path):
             baseline = 1508 if release else 1480
             draw.text((75, baseline + number * (studio_face.size + 6)), line, font=studio_face,
                       fill=WHITE if release else LIME, anchor="lt")
-    if not film.get("scenora") and index in (0, len(film["beats"]) - 1):
-        button = film.get("cta", "Подпишись") + "  →"
+    if film.get("cta") and not film.get("scenora") and index in (0, len(film["beats"]) - 1):
+        button = film["cta"] + "  →"
         button_font = font(32, "semibold")
         width = max(286, round(draw.textlength(button, font=button_font)) + 72)
         draw.rounded_rectangle((72, 1534, 72 + width, 1614), radius=40, fill=LIME)
@@ -346,7 +349,10 @@ def render_piece(trailer, overlay, path, start, center, frames, has_audio):
 
 
 def render(film, trailer, target, speech_directory):
-    guide_enabled = os.environ.get("SCENORA_GUIDE_ENABLED") == "1"
+    from bot.services.shorts_outro import DEFAULT_LINE, OUTRO_SECONDS, add_outro
+
+    guide_enabled = film.get("is_premiere") and os.environ.get("SCENORA_GUIDE_ENABLED") == "1"
+    outro_seconds = OUTRO_SECONDS if speech_directory is None else 0
     if guide_enabled:
         film = {**film, "scenora": True, "beats": film["beats"][:-1]}
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -355,7 +361,8 @@ def render(film, trailer, target, speech_directory):
         voice = work / "voice.wav"
         beats = film["beats"]
         timing = inspect_trailer(trailer)
-        lengths = prepare_audio(beats, voice, speech_directory)
+        lengths = prepare_audio(beats, voice, speech_directory,
+                                outro_seconds=0 if guide_enabled else outro_seconds)
         counts = [math.ceil(frames / (2.35 * FPS)) for frames in lengths]
         automatic = choose_shots(trailer, timing, sum(counts))
         parts = []
@@ -375,7 +382,8 @@ def render(film, trailer, target, speech_directory):
                "loudnorm=I=-16:TP=-2:LRA=7,asplit=2[voice][key];"
                "[0:a]volume=0.32[bed];"
                "[bed][key]sidechaincompress=threshold=0.025:ratio=10:attack=12:release=180[duck];"
-               f"[duck][voice]amix=inputs=2:normalize=0,afade=t=out:st={length - 0.32:.3f}:d=0.32,"
+               f"[duck][voice]amix=inputs=2:normalize=0,afade=t=out:"
+               f"st={length - (0 if guide_enabled else outro_seconds) - 0.32:.3f}:d=0.32,"
                "loudnorm=I=-15:TP=-1.5:LRA=8[a]")
         staged = work / "staged.mp4"
         ffmpeg("-loglevel", "error", "-f", "concat", "-safe", 0, "-i", playlist, "-i", voice,
@@ -388,10 +396,14 @@ def render(film, trailer, target, speech_directory):
         if guide_enabled:
             from bot.services.scenora_guide import append_guide
             finished = work / "guided.mp4"
-            length = append_guide(film, staged, length, trailer, timing, finished)
-            finished.replace(target)
-        else:
-            staged.replace(target)
+            length = append_guide(film, staged, length, trailer, timing, finished,
+                                  outro_seconds=outro_seconds)
+            staged = finished
+        if outro_seconds:
+            finished = work / "with-outro.mp4"
+            add_outro(staged, finished, length - outro_seconds, DEFAULT_LINE)
+            staged = finished
+        staged.replace(target)
     return length
 
 
@@ -426,7 +438,10 @@ def trailer_urls(media_type, item, today):
         aired = sorted((season for season in seasons if season["air_date"] <= today),
                        key=lambda season: season["season_number"])
         if aired:
-            paths.append(f"{path}/season/{aired[0]['season_number']}/videos")
+            # Prefer the freshest aired season; the first season is only a fallback.
+            paths.append(f"{path}/season/{aired[-1]['season_number']}/videos")
+            if len(aired) > 1:
+                paths.append(f"{path}/season/{aired[0]['season_number']}/videos")
         # A series-wide video feed can advertise a season that has yet to air.
         if len(aired) == len(seasons):
             paths.append(f"{path}/videos")
@@ -485,11 +500,12 @@ def from_tmdb(item):
     teaser = " ".join(premise[:9]).rstrip(",;:…")
     if len(premise) > 9:
         teaser += "…"
-    opening = OPENINGS[int(item["id"]) % len(OPENINGS)].format(format=format_name)
+    # The opening promises the title, so it belongs to the title beat itself:
+    # the reveal must be the very next thing the viewer hears.
+    opening = OPENINGS[int(item["id"]) % len(OPENINGS)]
     beats = [
-        {"caption": teaser, "speech": f"{sentences[0]} {opening}"},
-        {"caption": title, "speech": f"{title}. {format_name.capitalize()} на вечер."},
-        {"caption": "Сохрани на вечер", "speech": "Сохрани на вечер и подпишись на КиноЖдун."},
+        {"caption": teaser, "speech": sentences[0]},
+        {"caption": title, "speech": f"{opening} «{title}»."},
     ]
     if len(sentences) > 1 and 4 <= len(sentences[1].split()) <= 22:
         words = sentences[1].split()
