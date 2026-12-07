@@ -28,12 +28,11 @@ WHITE = "#fffdf6"
 ROOT = Path(__file__).resolve().parent
 TRAILER_HOSTS = {"youtu.be", "www.youtube.com", "youtube.com"}
 MIN_TRAILER_HEIGHT = 1080
-# Openings lead straight into the title reveal on the final beat; every phrase
-# must read naturally with the title following it immediately.
-OPENINGS = (
-    "Если выбираешь, что посмотреть сегодня, вот вариант.",
-    "Итак, сегодняшняя рекомендация.",
-    "Если такой сюжет зацепил, вот название.",
+EVENING_TEMPO = 1.08
+MIN_EVENING_SECONDS = 24
+SYNOPSIS_BREAK = re.compile(
+    r"(?:(?<!\.)(?<!\b[А-ЯЁA-Z])(?<!\bг)(?<!\bим)(?<!\bул)(?<!\bдр)\.(?!\.)|[!?])"
+    r"\s+(?=[«\"„]?[А-ЯЁA-Z])"
 )
 
 
@@ -138,8 +137,9 @@ def narrate(text):
     return narrate(text[:split].rstrip()) + narrate(text[split:].lstrip())
 
 
-def prepare_audio(beats, path, cache, *, outro_seconds=0):
+def prepare_audio(beats, path, cache, *, outro_seconds=0, tempo=1):
     lengths = []
+    timings = []
     with wave.open(str(path), "wb") as output:
         output.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
         for index, beat in enumerate(beats):
@@ -152,7 +152,11 @@ def prepare_audio(beats, path, cache, *, outro_seconds=0):
                 pcm = narrate(beat["speech"])
             if len(pcm) < 2000 or len(pcm) % 2:
                 raise ValueError(f"Invalid SpeechKit audio for block {index + 1}.")
-            lead = round((0.08 if index == 0 else 0.10) * SAMPLE_RATE)
+            if tempo != 1:
+                pcm = ffmpeg("-loglevel", "error", "-f", "s16le", "-ar", SAMPLE_RATE,
+                             "-ac", 1, "-i", "pipe:0", "-af", f"atempo={tempo}", "-f", "s16le",
+                             "pipe:1", input=pcm, capture_output=True, timeout=15).stdout
+            lead = 0 if beat.get("is_title") else round((0.08 if index == 0 else 0.10) * SAMPLE_RATE)
             tail = round((0.75 if index == len(beats) - 1 else 0.18) * SAMPLE_RATE)
             if index == len(beats) - 1:
                 tail += outro_seconds * SAMPLE_RATE
@@ -161,7 +165,63 @@ def prepare_audio(beats, path, cache, *, outro_seconds=0):
             audio_frames = video_frames * (SAMPLE_RATE // FPS)
             output.writeframesraw(bytes(lead * 2) + pcm + bytes((audio_frames - lead) * 2 - len(pcm)))
             lengths.append(video_frames)
-    return lengths
+            timings.append({"speech": "" if beat.get("is_title") else beat["speech"], "lead": lead / SAMPLE_RATE,
+                            "spoken": len(pcm) / (2 * SAMPLE_RATE)})
+    return lengths, timings
+
+
+def ass_timestamp(seconds):
+    centis = round(seconds * 100)
+    hours, centis = divmod(centis, 360000)
+    minutes, centis = divmod(centis, 6000)
+    secs, centis = divmod(centis, 100)
+    return f"{hours}:{minutes:02}:{secs:02}.{centis:02}"
+
+
+# ASS with explicit PlayRes matching the canvas: SRT conversion would keep the
+# default 384x288 PlayRes, so margins/font size would scale unpredictably.
+ASS_HEADER = (
+    "[Script Info]\n"
+    "ScriptType: v4.00+\n"
+    "PlayResX: 1080\n"
+    "PlayResY: 1920\n"
+    "ScaledBorderAndShadow: yes\n"
+    "WrapStyle: 2\n"
+    "\n"
+    "[V4+ Styles]\n"
+    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, "
+    "OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, "
+    "ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, "
+    "MarginL, MarginR, MarginV, Encoding\n"
+    "Style: Sub,Segoe UI,54,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,"
+    "-1,0,0,0,100,100,0,0,1,3.5,0,2,70,70,220,1\n"
+    "\n"
+    "[Events]\n"
+    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+)
+
+
+def write_subtitles(timings, lengths, path):
+    """Burn-in cues of up to 4 words, spread across each beat's spoken time."""
+    entries = []
+    offset = 0.0
+    for timing, frames in zip(timings, lengths):
+        words = timing["speech"].split()
+        chunks = [" ".join(words[i:i + 4]) for i in range(0, len(words), 4)]
+        weights = [max(1, len(chunk)) for chunk in chunks]
+        total = sum(weights)
+        start = offset + timing["lead"]
+        for chunk, weight in zip(chunks, weights):
+            end = start + timing["spoken"] * weight / total
+            entries.append((start, end, chunk))
+            start = end
+        offset += frames / FPS
+    with open(path, "w", encoding="utf-8") as ass:
+        ass.write(ASS_HEADER)
+        for start, end, chunk in entries:
+            chunk = chunk.replace("\n", " ").replace("\\", "")
+            ass.write(f"Dialogue: 0,{ass_timestamp(start)},{ass_timestamp(end)},"
+                      f"Sub,,0,0,0,,{chunk}\n")
 
 
 @lru_cache(maxsize=48)
@@ -211,7 +271,8 @@ def card_overlay(film, beat, index, path):
     draw.text((108, 161), "КиноЖдун", font=font(40), fill=WHITE, anchor="lm")
     badge = film.get("badge") or ("СЕРИАЛ НА ВЕЧЕР" if film.get("media_type") == "tv" else "КИНО НА ВЕЧЕР")
     draw.text((108, 207), badge, font=font(27, "semibold"), fill=WHITE, anchor="lm")
-    has_meta = index == len(film["beats"]) - (2 if film.get("cta") and not film.get("scenora") else 1)
+    has_meta = (beat.get("is_title") if film.get("is_evening") else
+                index == len(film["beats"]) - (2 if film.get("cta") and not film.get("scenora") else 1))
     release = film.get("release") if has_meta else None
     face, lines = fit(draw, beat["caption"].replace("\n", " "), 830, 3, 91 if has_meta else 86)
     line_height = round(face.size * 1.13)
@@ -298,19 +359,24 @@ def frame_faces(trailer, starts):
     return positions
 
 
-def choose_shots(trailer, timing, pieces):
+def choose_shots(trailer, timing, pieces, *, prefer_opening_face=False, shot_seconds=2.35):
     duration, cuts, dark, _ = timing
     left, right = max(3, duration * 0.09), duration * 0.85
     if right - left < 5:
         raise ValueError("Trailer is too short for automatic editing.")
+    latest_start = right - shot_seconds - 0.05
+    gap = min(1.3, max(0.7, (latest_start - left) / pieces * 0.72))
     starts = []
     for index in range(pieces):
         middle = left + (right - left) * (index + 0.5) / pieces
         # Consider cuts as well as a nearby grid for trailers with long takes.
         candidates = cuts + [middle + shift for shift in (0, -1, 1, -2, 2, -3, 3, -4, 4)]
-        available = [start for start in candidates if left <= start <= right - 2.4
-                     and all(abs(start - used) > 1.3 for used in starts)
-                     and all(min(b, start + 2.35) - max(a, start) < 0.12 for a, b in dark)]
+        candidates += [left + index * 0.5 for index in range(int((latest_start - left) * 2) + 1)]
+        clean = [start for start in candidates if left <= start <= latest_start
+                 and all(min(b, start + shot_seconds) - max(a, start) < 0.12 for a, b in dark)]
+        available = [start for start in clean if all(abs(start - used) > gap for used in starts)]
+        if not available and prefer_opening_face:
+            available = [start for start in clean if all(abs(start - used) > 0.7 for used in starts)]
         if not available:
             raise ValueError("Too few distinct trailer frames outside black sections.")
         starts.append(min(available, key=lambda start: abs(start - middle)))
@@ -321,14 +387,20 @@ def choose_shots(trailer, timing, pieces):
             continue
         base = starts[index]
         alternatives = [value for value in (base + 1.1, base - 1.1, base + 2.3, base - 2.3)
-                        if left <= value <= right - 2.4
-                        and all(abs(value - used) > 1.3 for used in starts if used != base)
-                        and all(min(b, value + 2.35) - max(a, value) < 0.12 for a, b in dark)]
+                        if left <= value <= latest_start
+                        and all(abs(value - used) > gap for used in starts if used != base)
+                        and all(min(b, value + shot_seconds) - max(a, value) < 0.12 for a, b in dark)]
         if alternatives:
             for value, center in zip(alternatives, frame_faces(trailer, alternatives)):
                 if center is not None:
                     starts[index], centers[index] = value, center
                     break
+    if prefer_opening_face and centers[0] is None:
+        for index in range(1, min(4, pieces)):
+            if centers[index] is not None:
+                starts[0], starts[index] = starts[index], starts[0]
+                centers[0], centers[index] = centers[index], centers[0]
+                break
     return iter((start + 0.04, center if center is not None else 0.5)
                 for start, center in zip(starts, centers))
 
@@ -352,19 +424,26 @@ def render(film, trailer, target, speech_directory):
     from bot.services.shorts_outro import DEFAULT_LINE, OUTRO_SECONDS, add_outro
 
     guide_enabled = film.get("is_premiere") and os.environ.get("SCENORA_GUIDE_ENABLED") == "1"
-    outro_seconds = OUTRO_SECONDS if speech_directory is None else 0
+    is_evening = film.get("is_evening", False)
+    outro_seconds = OUTRO_SECONDS if speech_directory is None and not is_evening else 0
     if guide_enabled:
         film = {**film, "scenora": True, "beats": film["beats"][:-1]}
     target.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=target.parent) as directory:
-        work = Path(directory)
+        work = Path(directory).resolve()
         voice = work / "voice.wav"
         beats = film["beats"]
         timing = inspect_trailer(trailer)
-        lengths = prepare_audio(beats, voice, speech_directory,
-                                outro_seconds=0 if guide_enabled else outro_seconds)
-        counts = [math.ceil(frames / (2.35 * FPS)) for frames in lengths]
-        automatic = choose_shots(trailer, timing, sum(counts))
+        lengths, timings = prepare_audio(beats, voice, speech_directory,
+                                         outro_seconds=0 if guide_enabled else outro_seconds,
+                                         tempo=EVENING_TEMPO if is_evening and speech_directory is None else 1)
+        length = sum(lengths) / FPS
+        if is_evening and speech_directory is None and length < MIN_EVENING_SECONDS:
+            raise ValueError(f"Evening narration is too short ({length:.2f}s).")
+        shot_seconds = 2.85 if is_evening else 2.35
+        counts = [math.ceil(frames / (shot_seconds * FPS)) for frames in lengths]
+        automatic = choose_shots(trailer, timing, sum(counts), prefer_opening_face=is_evening,
+                                 shot_seconds=shot_seconds)
         parts = []
         for index, (beat, frames, count) in enumerate(zip(beats, lengths, counts)):
             overlay = work / f"overlay-{index}.png"
@@ -377,7 +456,6 @@ def render(film, trailer, target, speech_directory):
                 parts.append(part)
         playlist = work / "shots.txt"
         playlist.write_text("".join(f"file '{part.name}'\n" for part in parts), encoding="ascii")
-        length = sum(lengths) / FPS
         mix = ("[1:a]aformat=sample_rates=48000:channel_layouts=stereo,"
                "loudnorm=I=-16:TP=-2:LRA=7,asplit=2[voice][key];"
                "[0:a]volume=0.32[bed];"
@@ -385,13 +463,30 @@ def render(film, trailer, target, speech_directory):
                f"[duck][voice]amix=inputs=2:normalize=0,afade=t=out:"
                f"st={length - (0 if guide_enabled else outro_seconds) - 0.32:.3f}:d=0.32,"
                "loudnorm=I=-15:TP=-1.5:LRA=8[a]")
+        # Burned subtitles keep the voiceover readable on muted autoplay.
+        cues = work / "subtitles.ass"
+        write_subtitles(timings, lengths, cues)
+        video_chain = (f"[0:v]setpts=N/(30*TB),tpad=stop_mode=clone:stop_duration=0.45,"
+                       f"subtitles={cues.name}[base]")
+        end_card_input = []
+        if outro_seconds and not guide_enabled:
+            from bot.services.shorts_outro import end_card
+            card_png = work / "end-card.png"
+            end_card(card_png)
+            end_card_input = ["-loop", "1", "-t", f"{outro_seconds}", "-i", card_png]
+            start = length - outro_seconds
+            video_chain += (f";[2:v]format=rgba,fade=in:st=0:d=0.3:alpha=1,"
+                            f"setpts=PTS+{start:.3f}/TB[card];"
+                            f"[base][card]overlay=0:0:eof_action=pass[v]")
+        else:
+            video_chain = video_chain.replace("[base]", "[v]")
         staged = work / "staged.mp4"
         ffmpeg("-loglevel", "error", "-f", "concat", "-safe", 0, "-i", playlist, "-i", voice,
-               "-filter_complex", mix, "-map", "0:v", "-map", "[a]",
-               "-vf", "setpts=N/(30*TB),tpad=stop_mode=clone:stop_duration=0.45",
+               *end_card_input,
+               "-filter_complex", f"{mix};{video_chain}", "-map", "[v]", "-map", "[a]",
                "-c:v", "libx264", "-preset", "fast", "-crf", 15, "-threads", 2,
                "-t", f"{length:.6f}", "-ar", 48000, "-ac", 2, "-c:a", "aac", "-b:a", "192k",
-               "-movflags", "+faststart", staged, timeout=240)
+               "-movflags", "+faststart", staged.resolve(), cwd=work, timeout=240)
         ffmpeg("-loglevel", "error", "-xerror", "-i", staged, "-f", "null", "-", timeout=90)
         if guide_enabled:
             from bot.services.scenora_guide import append_guide
@@ -463,11 +558,18 @@ def trailer_urls(media_type, item, today):
 def automatic_candidates(output_dir, media_type, excluded=()):
     is_tv = media_type == "tv"
     date_key = "first_air_date" if is_tv else "release_date"
-    discover_key = "first_air_date.lte" if is_tv else "primary_release_date.lte"
-    today = date.today().isoformat()
+    discover_date = "first_air_date" if is_tv else "primary_release_date"
+    max_age = int(os.getenv("EVENING_MAX_TV_AGE_YEARS" if is_tv else "EVENING_MAX_MOVIE_AGE_YEARS",
+                            "5" if is_tv else "3"))
+    now = date.today()
+    today = now.isoformat()
+    earliest = now.replace(year=now.year - max_age,
+                           day=28 if (now.month, now.day) == (2, 29) else now.day).isoformat()
     for page in range(1, 4):
         results = tmdb(f"discover/{media_type}", language="ru-RU", sort_by="popularity.desc",
-                       page=page, include_adult="false", **{discover_key: today, "vote_count.gte": 250})
+                       page=page, include_adult="false",
+                       **{f"{discover_date}.gte": earliest, f"{discover_date}.lte": today,
+                          "vote_count.gte": 250})
         for item in results.get("results", []):
             item_id = int(item["id"])
             prefix = "tmdb-tv" if is_tv else "tmdb"
@@ -476,7 +578,7 @@ def automatic_candidates(output_dir, media_type, excluded=()):
             details = tmdb(f"{media_type}/{item_id}", language="ru-RU")
             title = details.get("name" if is_tv else "title") or ""
             air_date = details.get(date_key) or ""
-            if not air_date or air_date > today or not details.get("overview"):
+            if not earliest <= air_date <= today or not details.get("overview"):
                 continue
             if not re.search("[А-Яа-яЁё]", title):
                 continue
@@ -493,26 +595,39 @@ def from_tmdb(item):
     format_name = "сериал" if item["media_type"] == "tv" else "фильм"
     studio = next(company["name"].strip() for company in item["production_companies"]
                   if company.get("name", "").strip())
-    sentences = re.split(r"(?<=[.!?])\s+", item["overview"].strip())
-    premise = sentences[0].split()
-    if not 4 <= len(premise) <= 24:
-        raise ValueError("The synopsis opening does not fit this format.")
-    teaser = " ".join(premise[:9]).rstrip(",;:…")
-    if len(premise) > 9:
-        teaser += "…"
-    # The opening promises the title, so it belongs to the title beat itself:
-    # the reveal must be the very next thing the viewer hears.
-    opening = OPENINGS[int(item["id"]) % len(OPENINGS)]
-    beats = [
-        {"caption": teaser, "speech": sentences[0]},
-        {"caption": title, "speech": f"{opening} «{title}»."},
-    ]
-    if len(sentences) > 1 and 4 <= len(sentences[1].split()) <= 22:
-        words = sentences[1].split()
-        caption = " ".join(words[:9]).rstrip(",;:…") + "…" if len(words) > 9 else sentences[1]
-        beats.insert(1, {"caption": caption, "speech": sentences[1]})
+    overview = " ".join(item["overview"].split())
+    # An ellipsis inside a sentence should not create a separate spoken block.
+    overview = re.sub(r"(?:\.{3}|…)\s+(?=[а-яёa-z])", " ", overview)
+    sentences = SYNOPSIS_BREAK.split(overview)
+    beats = []
+    if 4 <= len(sentences[0].split()) <= 13 and len(sentences[0]) <= 95:
+        hook = sentences.pop(0)
+        beats.append({"caption": hook, "speech": hook})
+    beats.append({"caption": title, "speech": f"«{title}».", "is_title": True})
+    # Keep room for the setup, its development, and the payoff before the CTA.
+    body_words = 0
+    for sentence in sentences[:3]:
+        words = len(sentence.split())
+        if 4 <= words <= 24 and body_words + words <= 52:
+            beats.append({"caption": sentence if len(sentence) <= 95 else title, "speech": sentence})
+            body_words += words
+    genres = {genre["id"] for genre in item.get("genres", [])}
+    if {35, 10751} <= genres:
+        ending = "Если хочется семейной комедии"
+    elif 9648 in genres:
+        ending = "Если хочется разгадать загадку"
+    elif 53 in genres:
+        ending = "Если хочется триллера"
+    elif 35 in genres:
+        ending = "Если хочется комедии"
+    else:
+        ending = None
+    if ending:
+        beats.append({"caption": title, "speech": f"{ending} — «{title}»."})
+    else:
+        beats[-1]["caption"] = title
     return {"id": item["id"], "title": title, "beats": beats, "studio": studio, "media_type": item["media_type"],
-            "label": f"{format_name.upper()}  ·  {studio}"}
+            "is_evening": True, "label": f"{format_name.upper()}  ·  {studio}"}
 
 
 def available_candidates(output_dir, kind, excluded, *, prefer=None):
