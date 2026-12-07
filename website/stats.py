@@ -260,6 +260,51 @@ async def _fetch_socials(session: aiohttp.ClientSession) -> dict:
     return res
 
 
+async def _fetch_rutube_stats(session: aiohttp.ClientSession) -> dict:
+    channel_id = os.getenv("RUTUBE_CHANNEL_ID", "37051984").strip()
+    out = {"ok": False, "error": "", "followers": None, "videos": []}
+    profile, videos = await asyncio.gather(
+        _fetch_json(session, f"https://rutube.ru/api/profile/user/{channel_id}/"),
+        _fetch_json(session, f"https://rutube.ru/api/video/person/{channel_id}/", params={"page": "1", "per_page": "50"}),
+    )
+    if profile.get("error"):
+        out["error"] = str(profile["error"])
+        return out
+    out["followers"] = profile.get("subscribers_count")
+    for item in videos.get("results") or []:
+        raw_ts = item.get("publication_ts") or item.get("created_ts") or ""
+        ts = 0
+        date_str = "—"
+        if raw_ts:
+            try:
+                dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                ts = int(dt.timestamp())
+                date_str = dt.strftime("%d.%m.%Y %H:%M")
+            except ValueError:
+                pass
+        likes = item.get("likes")
+        if isinstance(likes, dict):
+            likes = likes.get("count")
+        video_id = str(item.get("id") or "")
+        out["videos"].append({
+            "id": video_id,
+            "title": item.get("title") or "Без названия",
+            "url": item.get("video_url") or (f"https://rutube.ru/video/{video_id}/" if video_id else "https://rutube.ru/"),
+            "date": date_str,
+            "ts": ts,
+            "views": int(item.get("hits") or 0),
+            "likes": int(likes) if likes is not None else None,
+            "comments": int(item["comments_count"]) if item.get("comments_count") is not None else None,
+            "reposts": None,
+            "status": "Опубликовано",
+        })
+    out["ok"] = not bool(videos.get("error"))
+    out["error"] = str(videos.get("error") or "")
+    return out
+
+
 async def collect_stats(config: dict, force: bool = False) -> dict:
     now = time.time()
     if not force and _CACHE["data"] is not None and (now - _CACHE["ts"]) < CACHE_TTL_SECONDS:
@@ -272,12 +317,14 @@ async def collect_stats(config: dict, force: bool = False) -> dict:
         metrika_task = _fetch_metrika(session, config.get("yandex_metrika_id", ""), os.getenv("YANDEX_METRIKA_TOKEN", "").strip())
         socials_task = _fetch_socials(session)
         youtube_task = fetch_youtube_stats(session)
-        local_stats, metrika, socials, youtube = await asyncio.gather(local_task, metrika_task, socials_task, youtube_task)
+        rutube_task = _fetch_rutube_stats(session)
+        local_stats, metrika, socials, youtube, rutube = await asyncio.gather(local_task, metrika_task, socials_task, youtube_task, rutube_task)
 
     def _sync_history():
         record_snapshots(
             data_dir,
             yt=youtube,
+            rt=rutube,
             vk_members=socials.get("vk_members"),
             vk_clips=socials.get("vk_clips"),
             ig=local_stats.get("instagram_cache"),
@@ -295,6 +342,7 @@ async def collect_stats(config: dict, force: bool = False) -> dict:
         "metrika": metrika,
         "socials": socials,
         "youtube": youtube,
+        "rutube": rutube,
         "video_history": video_history,
     }
     _CACHE["ts"] = now
@@ -307,6 +355,7 @@ def _render_html(config: dict, data: dict) -> str:
     met = data["metrika"]
     soc = data["socials"]
     yt = data.get("youtube") or {}
+    rt = data.get("rutube") or {}
     ig = loc.get("instagram_cache") or {}
     dz = loc.get("dzen_cache") or {}
 
@@ -318,6 +367,7 @@ def _render_html(config: dict, data: dict) -> str:
     vk_ch = str(soc["vk_members"]) if soc["vk_members"] is not None else "—"
     max_ch = str(soc["max_members"]) if soc["max_members"] is not None else "—"
     yt_ch = str(yt["followers"]) if yt.get("followers") is not None else "—"
+    rt_ch = str(rt["followers"]) if rt.get("followers") is not None else "—"
     ig_ch = str(ig["followers"]) if ig.get("followers") is not None else "—"
     dz_ch = str(dz["subscribers"]) if dz.get("subscribers") is not None else "—"
 
@@ -329,12 +379,14 @@ def _render_html(config: dict, data: dict) -> str:
         return sum(vals) if vals else (0 if items else None)
 
     yt_videos = yt.get("videos") or []
+    rt_videos = rt.get("videos") or []
     vk_clips = soc.get("vk_clips") or []
     ig_videos = ig.get("videos") or []
     dz_videos = dz.get("videos") or []
 
     platform_specs = [
         ("yt", "YouTube Shorts", yt_ch, yt_videos, "Data API v3 (без репостов)"),
+        ("rt", "RUTUBE", rt_ch, rt_videos, "Публичный API RUTUBE"),
         ("vk", "VK Клипы", vk_ch, vk_clips, "VK API video.get"),
         (
             "ig",
@@ -554,7 +606,7 @@ def _render_html(config: dict, data: dict) -> str:
     metrika_err = f"<p class='st-warn'>Ошибка Яндекс.Метрики: {escape(met['error'])}</p>" if not met["ok"] else ""
 
     tot_subs = sum(
-        int(x) for x in (soc["tg_members"], soc["vk_members"], soc["max_members"], yt.get("followers"), ig.get("followers"), dz.get("subscribers"))
+        int(x) for x in (soc["tg_members"], soc["vk_members"], soc["max_members"], yt.get("followers"), rt.get("followers"), ig.get("followers"), dz.get("subscribers"))
         if x is not None
     )
     tot_bot_users = loc["tg_bot"]["users"] + loc["vk_bot"]["users"] + loc["max_bot"]["users"]
@@ -595,6 +647,7 @@ def _render_html(config: dict, data: dict) -> str:
       .st-pill.active{{background:#a7ef46;color:#111;border-color:#a7ef46;font-weight:700}}
       .st-badge{{display:inline-block;padding:3px 8px;border-radius:999px;font-size:11.5px;font-weight:600;white-space:nowrap}}
       .st-b-yt{{background:rgba(255,68,68,.18);color:#ff8a8a}}
+      .st-b-rt{{background:rgba(143,92,255,.18);color:#b99cff}}
       .st-b-vk{{background:rgba(68,138,255,.18);color:#8ab4ff}}
       .st-b-ig{{background:rgba(225,48,108,.18);color:#ff85b3}}
       .st-b-dz{{background:rgba(167,239,70,.16);color:#b7f468}}
@@ -634,7 +687,7 @@ def _render_html(config: dict, data: dict) -> str:
         <div class="st-card">
           <small>Каналы и профили</small>
           <strong>{_fmt_num(tot_subs)} подп.</strong>
-          <span>TG {tg_ch} · VK {vk_ch} · MAX {max_ch} · YT {yt_ch} · IG {ig_ch} · Дзен {dz_ch}</span>
+          <span>TG {tg_ch} · VK {vk_ch} · MAX {max_ch} · YT {yt_ch} · RT {rt_ch} · IG {ig_ch} · Дзен {dz_ch}</span>
         </div>
         <div class="st-card">
           <small>Боты (TG · VK · MAX)</small>
@@ -666,7 +719,7 @@ def _render_html(config: dict, data: dict) -> str:
           <h2>График динамики</h2>
           <div class="st-chart-ctrl">
             <div class="st-chart-grp" id="st-mode-grp">
-              <button type="button" class="st-pill active" data-mode="history" onclick="setChartOpt('mode','history',this)">Рост во времени</button>
+              <button type="button" class="st-pill active" data-mode="history" onclick="setChartOpt('mode','history',this)">Динамика</button>
               <button type="button" class="st-pill" data-mode="videos" onclick="setChartOpt('mode','videos',this)">По датам роликов</button>
             </div>
             <div class="st-chart-grp" id="st-metric-grp">
@@ -692,6 +745,7 @@ def _render_html(config: dict, data: dict) -> str:
             <div class="st-chart-grp" id="st-plat-grp">
               <button type="button" class="st-pill active" data-plat="all" onclick="setChartOpt('plat','all',this)">Все</button>
               <button type="button" class="st-pill" data-plat="yt" onclick="setChartOpt('plat','yt',this)">YouTube</button>
+              <button type="button" class="st-pill" data-plat="rt" onclick="setChartOpt('plat','rt',this)">RUTUBE</button>
               <button type="button" class="st-pill" data-plat="vk" onclick="setChartOpt('plat','vk',this)">VK</button>
               <button type="button" class="st-pill" data-plat="ig" onclick="setChartOpt('plat','ig',this)">Instagram</button>
               <button type="button" class="st-pill" data-plat="dz" onclick="setChartOpt('plat','dz',this)">Дзен</button>
@@ -712,6 +766,7 @@ def _render_html(config: dict, data: dict) -> str:
           <div class="st-filters">
             <button type="button" class="st-pill active" onclick="filterVideos('all', this)">Все ({len(all_video_rows)})</button>
             <button type="button" class="st-pill" onclick="filterVideos('yt', this)">YouTube ({len(yt_videos)})</button>
+            <button type="button" class="st-pill" onclick="filterVideos('rt', this)">RUTUBE ({len(rt_videos)})</button>
             <button type="button" class="st-pill" onclick="filterVideos('vk', this)">VK Клипы ({len(vk_clips)})</button>
             <button type="button" class="st-pill" onclick="filterVideos('ig', this)">Instagram ({len(ig_videos)})</button>
             <button type="button" class="st-pill" onclick="filterVideos('dz', this)">Дзен ({len(dz_videos)})</button>
@@ -827,6 +882,7 @@ def _render_html(config: dict, data: dict) -> str:
           const PAL = {{
             total: {{ name: 'Итого', color: '#a7ef46' }},
             yt: {{ name: 'YouTube', color: '#ff6b6b' }},
+            rt: {{ name: 'RUTUBE', color: '#9b7cff' }},
             vk: {{ name: 'VK Клипы', color: '#5c9eff' }},
             ig: {{ name: 'Instagram', color: '#ff65a3' }},
             dz: {{ name: 'Дзен', color: '#ffd166' }}
@@ -894,9 +950,52 @@ def _render_html(config: dict, data: dict) -> str:
           function buildData() {{
             const [lo, hi] = rangeBounds();
             const m = state.metric;
-            const keys = state.plat === 'all' ? ['yt', 'vk', 'ig', 'dz'] : [state.plat];
+            const keys = state.plat === 'all' ? ['yt', 'rt', 'vk', 'ig', 'dz'] : [state.plat];
             if (state.mode === 'history') {{
-              const pts = (raw.history || []).filter(p => p.ts >= lo && p.ts <= hi);
+              let pts = (raw.history || []).filter(p => p.ts >= lo && p.ts <= hi);
+              let dailyViews = false;
+              if (m === 'views') {{
+                dailyViews = true;
+                const all = (raw.history || []).slice().sort((a, b) => a.ts - b.ts);
+                const closes = new Map();
+                const lastKnown = {{}};
+                all.forEach(p => {{
+                  Object.keys(p.platforms || {{}}).forEach(k => {{
+                    const v = p.platforms[k] && p.platforms[k].views;
+                    if (v !== null && v !== undefined) lastKnown[k] = v;
+                  }});
+                  const day = new Date((p.ts + 3 * 3600) * 1000).toISOString().slice(0, 10);
+                  const existing = closes.get(day);
+                  const values = existing ? {{...existing.values}} : {{}};
+                  Object.keys(lastKnown).forEach(k => {{
+                    if (values[k] == null || lastKnown[k] > values[k]) values[k] = lastKnown[k];
+                  }});
+                  closes.set(day, {{ ts: p.ts, values }});
+                }});
+                const days = Array.from(closes.keys()).sort();
+                const daily = [];
+                for (let i = 1; i < days.length; i++) {{
+                  const cur = closes.get(days[i]);
+                  const prev = closes.get(days[i - 1]);
+                  const platforms = {{}};
+                  const today = new Date((Date.now() / 1000 + 3 * 3600) * 1000).toISOString().slice(0, 10);
+                  const publishedToday = {{}};
+                  if (days[i] === today) {{
+                    (raw.videos || []).forEach(v => {{
+                      if (!keys.includes(v.pkey) || v.views == null || !v.ts) return;
+                      const publishedDay = new Date((v.ts + 3 * 3600) * 1000).toISOString().slice(0, 10);
+                      if (publishedDay === today) publishedToday[v.pkey] = (publishedToday[v.pkey] || 0) + Number(v.views || 0);
+                    }});
+                  }}
+                  keys.forEach(k => {{
+                    if (cur.values[k] == null || prev.values[k] == null) return;
+                    const observedGrowth = Math.max(0, cur.values[k] - prev.values[k]);
+                    platforms[k] = {{ views: Math.max(observedGrowth, publishedToday[k] || 0) }};
+                  }});
+                  daily.push({{ ts: cur.ts, platforms }});
+                }}
+                pts = daily.filter(p => p.ts >= lo && p.ts <= hi);
+              }}
               const series = [];
               if (state.plat === 'all') {{
                 series.push({{
@@ -921,7 +1020,9 @@ def _render_html(config: dict, data: dict) -> str:
                 xLabels: pts.map(p => fmtTs(p.ts, state.range === '6h' || state.range === '24h' || pts.length <= 16)),
                 titles: pts.map(p => fmtTs(p.ts, true) + ' MSK'),
                 series,
-                hint: pts.length < 2 ? 'Снимки пишутся каждые 10 мин' : ('Точек: ' + pts.length)
+                hint: dailyViews
+                  ? (pts.length ? 'Просмотры за каждый день (МСК)' : 'Для расчёта нужны данные минимум за два дня')
+                  : (pts.length < 2 ? 'Снимки пишутся каждые 10 мин' : ('Точек: ' + pts.length))
               }};
             }} else {{
               const metricKey = m === 'subscribers' ? 'views' : m;
@@ -971,7 +1072,13 @@ def _render_html(config: dict, data: dict) -> str:
             const statEl = document.getElementById('st-chart-stat');
             if (activeSeries.length && activeSeries[0].vals.length) {{
               const clean = activeSeries[0].vals.filter(v => v !== null);
-              if (state.mode === 'history' && clean.length >= 2) {{
+              if (state.mode === 'history' && state.metric === 'views' && clean.length) {{
+                const last = clean[clean.length - 1];
+                const change = clean.length >= 2 ? last - clean[clean.length - 2] : null;
+                statEl.innerHTML = 'За последний день: <b style="color:#a7ef46">' + fmtVal(last) + '</b>'
+                  + (change == null ? '' : ' · к предыдущему: <b style="color:'
+                    + (change >= 0 ? '#a7ef46' : '#ff8c8c') + '">' + (change >= 0 ? '+' : '') + fmtVal(change) + '</b>');
+              }} else if (state.mode === 'history' && clean.length >= 2) {{
                 const diff = clean[clean.length - 1] - clean[0];
                 statEl.innerHTML = 'Прирост: <b style="color:#a7ef46">' + (diff >= 0 ? '+' : '') + fmtVal(diff) + '</b>';
               }} else if (state.mode === 'videos') {{
