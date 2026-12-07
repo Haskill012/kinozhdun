@@ -1,6 +1,6 @@
 services:
   kinozhdun-site:
-    image: kinozhdun:c909279
+    image: kinozhdun:site-daily-stats-v2
     container_name: kinozhdun_site_live
     environment:
       SITE_BASE_URL: https://kinojdun.ru
@@ -48,9 +48,9 @@ services:
       retries: 3
       start_period: 20s
   kinozhdun-bot:
-    image: kinozhdun:c909279-shorts-youtube
-    mem_limit: 768m
-    memswap_limit: 768m
+    image: kinozhdun:shorts-platform-cta-v1
+    mem_limit: 1280m
+    memswap_limit: 1792m
     cpus: 1.0
     network_mode: "service:kinozhdun-awg"
     dns: !reset null
@@ -58,6 +58,10 @@ services:
     environment:
       VK_ACCESS_TOKEN: ${VK_BOT_TOKEN:?VK bot token required}
       SHORTS_YOUTUBE_SOURCE: 100.109.169.46
+      INSTAGRAM_FEED_USE_TMDB_IMAGES: "true"
+      INSTAGRAM_DM_ENABLED: "true"
+      INSTAGRAM_DM_PAGE_ID: "1512272375300339"
+      INSTAGRAM_DM_PAGE_TOKEN_FILE: /app/data/.instagram_dm_page_token
       SITE_BASE_URL: https://kinojdun.ru
     volumes:
       - /srv/apps/kinozhdun/data:/app/data

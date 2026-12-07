@@ -965,7 +965,12 @@ def _render_html(config: dict, data: dict) -> str:
                     if (v !== null && v !== undefined) lastKnown[k] = v;
                   }});
                   const day = new Date((p.ts + 3 * 3600) * 1000).toISOString().slice(0, 10);
-                  closes.set(day, {{ ts: p.ts, values: {{...lastKnown}} }});
+                  const existing = closes.get(day);
+                  const values = existing ? {{...existing.values}} : {{}};
+                  Object.keys(lastKnown).forEach(k => {{
+                    if (values[k] == null || lastKnown[k] > values[k]) values[k] = lastKnown[k];
+                  }});
+                  closes.set(day, {{ ts: p.ts, values }});
                 }});
                 const days = Array.from(closes.keys()).sort();
                 const daily = [];
@@ -973,9 +978,19 @@ def _render_html(config: dict, data: dict) -> str:
                   const cur = closes.get(days[i]);
                   const prev = closes.get(days[i - 1]);
                   const platforms = {{}};
+                  const today = new Date((Date.now() / 1000 + 3 * 3600) * 1000).toISOString().slice(0, 10);
+                  const publishedToday = {{}};
+                  if (days[i] === today) {{
+                    (raw.videos || []).forEach(v => {{
+                      if (!keys.includes(v.pkey) || v.views == null || !v.ts) return;
+                      const publishedDay = new Date((v.ts + 3 * 3600) * 1000).toISOString().slice(0, 10);
+                      if (publishedDay === today) publishedToday[v.pkey] = (publishedToday[v.pkey] || 0) + Number(v.views || 0);
+                    }});
+                  }}
                   keys.forEach(k => {{
                     if (cur.values[k] == null || prev.values[k] == null) return;
-                    platforms[k] = {{ views: Math.max(0, cur.values[k] - prev.values[k]) }};
+                    const observedGrowth = Math.max(0, cur.values[k] - prev.values[k]);
+                    platforms[k] = {{ views: Math.max(observedGrowth, publishedToday[k] || 0) }};
                   }});
                   daily.push({{ ts: cur.ts, platforms }});
                 }}
