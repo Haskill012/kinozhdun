@@ -718,7 +718,7 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
         # Cache rendered before the content gate must not be reused automatically.
         # Keep the media/ID/season prefix expected by the independent uploaders.
         legacy_path = self.get_short_cache_path(post)
-        target_path = legacy_path.with_name(f"{legacy_path.stem}_plotv1.mp4")
+        target_path = legacy_path.with_name(f"{legacy_path.stem}_plotv2.mp4")
         if self.validate_short(target_path):
             logger.info("Найден готовый шортс в кэше: %s", target_path)
             return target_path
@@ -1202,3 +1202,4 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
             logger.warning("Не удалось отправить шортс в TikTok Inbox: %s", tt_err)
 
         return results
+

@@ -139,6 +139,61 @@ def narrate(text):
     return narrate(text[:split].rstrip()) + narrate(text[split:].lstrip())
 
 
+
+def voice_text(text):
+    """Hints apply only to narration, never to title, captions or original metadata."""
+    names = {"Вуди": "В+уди", "Базз": "Б+азз", "Базза": "Б+азза",
+             "Бонни": "Б+онни", "Джесси": "Дж+есси", "Булзай": "Булз+ай"}
+    return re.sub(r"\b(?:" + "|".join(names) + r")\b",
+                  lambda match: names[match.group(0)], text.strip())
+
+
+def check_voice(pcm, sample_rate):
+    """Reject absent/near-silent clean PCM and long gaps before mixing trailer audio."""
+    import array
+    import sys
+    if len(pcm) < sample_rate // 5 or len(pcm) % 2:
+        raise ValueError("Voice check: missing or malformed narration")
+    samples = array.array("h", pcm)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    frame = max(1, sample_rate // 20)
+    quiet_limit = 80 * 80  # ~ -52 dBFS RMS; intended pauses are kept.
+    active = longest_gap = gap = 0
+    for start in range(0, len(samples), frame):
+        part = samples[start:start+frame]
+        if sum(x*x for x in part) - sum(part)**2 / len(part) >= quiet_limit * len(part):
+            active += len(part)
+            gap = 0
+        else:
+            gap += len(part)
+            longest_gap = max(longest_gap, gap)
+    if active < int(sample_rate * 0.12):
+        raise ValueError("Voice check: no usable narration signal")
+    if longest_gap > int(sample_rate * 1.75):
+        raise ValueError("Voice check: excessive silence in narration")
+    return active / sample_rate
+
+
+def checked_narration(text):
+    """One bounded repeat for malformed or missing audio, never for provider outages."""
+    prepared = voice_text(text)
+    for attempt in range(2):
+        try:
+            pcm = narrate(prepared)
+            check_voice(pcm, SAMPLE_RATE)
+            return pcm
+        except ValueError:
+            if attempt:
+                raise
+        except RuntimeError as error:
+            if "empty or malformed PCM stream" not in str(error):
+                raise
+            if attempt:
+                raise ValueError("Voice check: synthesis returned no usable narration") from error
+    raise AssertionError("Unreachable")
+
+
 def prepare_audio(beats, path, cache, *, outro_seconds=0, tempo=1):
     lengths = []
     with wave.open(str(path), "wb") as output:
@@ -150,9 +205,9 @@ def prepare_audio(beats, path, cache, *, outro_seconds=0, tempo=1):
                         raise ValueError("Cached SpeechKit clips must be 48 kHz mono PCM16 WAV.")
                     pcm = source.readframes(source.getnframes())
             else:
-                pcm = narrate(beat["speech"])
-            if len(pcm) < 2000 or len(pcm) % 2:
-                raise ValueError(f"Invalid SpeechKit audio for block {index + 1}.")
+                pcm = checked_narration(beat["speech"])
+            voiced = check_voice(pcm, SAMPLE_RATE)
+            print(f"Voice check passed: block={index + 1} active={voiced:.2f}s", flush=True)
             if tempo != 1:
                 pcm = ffmpeg("-loglevel", "error", "-f", "s16le", "-ar", SAMPLE_RATE,
                              "-ac", 1, "-i", "pipe:0", "-af", f"atempo={tempo}", "-f", "s16le",
@@ -381,7 +436,7 @@ def render(film, trailer, target, speech_directory):
         timing = inspect_trailer(trailer)
         lengths = prepare_audio(beats, voice, speech_directory,
                                 outro_seconds=0 if guide_enabled else outro_seconds,
-                                tempo=EVENING_TEMPO if is_evening and speech_directory is None else 1)
+                                tempo=1)
         length = sum(lengths) / FPS
         if is_evening and speech_directory is None and length < MIN_EVENING_SECONDS:
             raise ValueError(f"Evening narration is too short ({length:.2f}s).")
@@ -615,3 +670,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
