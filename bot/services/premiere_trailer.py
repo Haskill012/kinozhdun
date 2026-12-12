@@ -70,12 +70,13 @@ def make_card(title, media_type, overview, *, ru_release_date=None, ru_platform=
     """Only explicitly confirmed Russian release metadata may appear in the card or voiceover."""
     is_series = media_type == "tv"
     returning = is_series and season is not None and season > 1
-    badge = "НОВЫЙ СЕЗОН" if returning else ("ПРЕМЬЕРА СЕРИАЛА" if is_series else "ПРЕМЬЕРА ФИЛЬМА")
+    badge = ("НОВЫЙ СЕЗОН" if returning else "ПРЕМЬЕРА СЕРИАЛА" if season == 1 else "СЕРИАЛ") if is_series else "ПРЕМЬЕРА ФИЛЬМА"
     display_title = f"{title} · {season}-й сезон" if returning else title
     if ru_release_date:
         day = date.fromisoformat(ru_release_date) if isinstance(ru_release_date, str) else ru_release_date
         release = f"{day.day} {MONTHS[day.month - 1]}"
-        release_line = f"Премьера в России — {release}."
+        release_event = "Старт сезона" if returning else "Выход" if is_series and season != 1 else "Премьера"
+        release_line = f"{release_event} в России — {release}."
     else:
         release = "Скоро"
         release_line = ""
