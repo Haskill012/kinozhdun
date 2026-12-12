@@ -109,9 +109,9 @@ class ShortsPublisher:
         if post.media_type == "movie":
             return True
 
-        # Сериалы: премьера первого сезона или релиз нового сезона
+        # Обычные события сериала не должны превращаться в премьерный шортс.
         if post.media_type == "tv":
-            return True
+            return post.post_type == "premiere"
 
         return False
 
@@ -708,13 +708,22 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
             logger.warning("Пропуск генерации шортса для поста #%s: нечитаемое название «%s»", post.id, post.title)
             return None
 
-        target_path = self.get_short_cache_path(post)
+        from bot.services.premiere_trailer import HD_TRAILER_FORMAT, card_from_post
+        try:
+            card = card_from_post(post)
+        except ValueError as error:
+            logger.warning("Шортс #%s пропущен: %s", post.id, error)
+            return None
+
+        # Cache rendered before the content gate must not be reused automatically.
+        # Keep the media/ID/season prefix expected by the independent uploaders.
+        legacy_path = self.get_short_cache_path(post)
+        target_path = legacy_path.with_name(f"{legacy_path.stem}_plotv1.mp4")
         if self.validate_short(target_path):
             logger.info("Найден готовый шортс в кэше: %s", target_path)
             return target_path
 
         from bot.services.evening_trailer import render
-        from bot.services.premiere_trailer import HD_TRAILER_FORMAT, card_from_post
 
         # Если шортса нет в кэше, скачиваем официальный видео-трейлер
         work_dir = self.output_root / f"gen_{post.id}"
@@ -802,7 +811,7 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
 
         staged_path = work_dir / "export.partial.mp4"
         logger.info("Полноэкранный монтаж премьерного шортса #%s.", post.id)
-        await asyncio.to_thread(render, card_from_post(post), trailer_raw, staged_path, None)
+        await asyncio.to_thread(render, card, trailer_raw, staged_path, None)
         if not await asyncio.to_thread(self.validate_short, staged_path):
             logger.error("Экспорт шортса #%s не прошёл проверку", post.id)
             return None

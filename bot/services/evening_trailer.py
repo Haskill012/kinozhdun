@@ -20,6 +20,8 @@ import wave
 
 from PIL import Image, ImageDraw, ImageFont
 
+from bot.services.shorts_plot import story_caption, story_sentences
+
 SIZE = (1080, 1920)
 FPS = 30
 SAMPLE_RATE = 48000
@@ -521,10 +523,13 @@ def from_tmdb(item):
     format_name = "сериал" if item["media_type"] == "tv" else "фильм"
     studio = next(company["name"].strip() for company in item["production_companies"]
                   if company.get("name", "").strip())
-    overview = " ".join(item["overview"].split())
+    overview = " ".join((item.get("overview") or "").split())
     # An ellipsis inside a sentence should not create a separate spoken block.
     overview = re.sub(r"(?:\.{3}|…)\s+(?=[а-яёa-z])", " ", overview)
-    sentences = SYNOPSIS_BREAK.split(overview)
+    sentences = [part for sentence in SYNOPSIS_BREAK.split(overview)
+                 for part in story_sentences(title, sentence)]
+    if not sentences:
+        raise ValueError("Recommendation short has no usable synopsis.")
     beats = []
     if 4 <= len(sentences[0].split()) <= 13 and len(sentences[0]) <= 95:
         hook = sentences.pop(0)
@@ -533,10 +538,13 @@ def from_tmdb(item):
     # Keep room for the setup, its development, and the payoff before the CTA.
     body_words = 0
     for sentence in sentences[:3]:
-        words = len(sentence.split())
-        if 4 <= words <= 24 and body_words + words <= 52:
-            beats.append({"caption": sentence if len(sentence) <= 95 else title, "speech": sentence})
-            body_words += words
+        # Keep long but usable synopses rather than silently dropping the story.
+        clipped = " ".join(sentence.split()[:min(32, 52 - body_words)])
+        if len(clipped.split()) >= 4:
+            beats.append({"caption": story_caption(clipped), "speech": clipped})
+            body_words += len(clipped.split())
+    if not any(not beat.get("is_title") for beat in beats):
+        raise ValueError("Recommendation short has no story beats.")
     genres = {genre["id"] for genre in item.get("genres", [])}
     if {35, 10751} <= genres:
         ending = "Если хочется семейной комедии"
@@ -550,8 +558,6 @@ def from_tmdb(item):
         ending = None
     if ending:
         beats.append({"caption": title, "speech": f"{ending} — «{title}»."})
-    else:
-        beats[-1]["caption"] = title
     return {"id": item["id"], "title": title, "beats": beats, "studio": studio, "media_type": item["media_type"],
             "is_evening": True, "label": f"{format_name.upper()}  ·  {studio}"}
 

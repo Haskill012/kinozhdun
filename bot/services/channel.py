@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from bot.services.digest_style import render_digest, telegram_text_length
 from bot.services.episode_reminders import episodes_on_date
 from bot.services.season_dates import season_premiere_number, season_premieres
+from bot.services.shorts_plot import post_overview, story_sentences
 from bot.config import Settings
 from bot.db.models import ChannelPost
 from bot.db.repositories import Repository
@@ -537,6 +538,14 @@ class ChannelPublisher:
                 return False
             await session.commit()
 
+            if post.post_type in ("premiere", "evening_recommendation") and not story_sentences(
+                post.title, post_overview(post)
+            ):
+                await repo.update_channel_post_status(post_id, "generation_failed")
+                await session.commit()
+                logger.warning("Пост #%s пропущен: нет пригодного сюжета.", post_id)
+                return False
+
             if post.post_type == "premiere":
                 from bot.services.premiere_trailer import post_payload, russian_release
 
@@ -989,6 +998,7 @@ class ChannelPublisher:
         target_date: Optional[datetime.date] = None,
         force: bool = False,
         force_item: Optional[dict] = None,
+        prepared_video: Optional[Path] = None,
     ) -> Optional[ChannelPost]:
         """
         Формирует и публикует ежедневный вертикальный шортс (Shorts/Reels/Clips) о главной премьере.
@@ -1245,7 +1255,9 @@ class ChannelPublisher:
                                 window_prio = 0 if delta <= 7 else 1 if delta <= 21 else 2
                                 has_tr = 0 if cand.get("trailer_url") else 1
                                 cand["priority"] = (window_prio, has_tr, delta, -cand.get("popularity", 0.0))
-                            if is_readable_title(cand.get("title")):
+                            if is_readable_title(cand.get("title")) and story_sentences(
+                                cand["title"], cand.get("overview")
+                            ):
                                 filtered_candidates.append(cand)
                         except Exception as enrich_err:
                             logger.warning("Ошибка обогащения кандидата #%s: %s", cand.get("tmdb_id"), enrich_err)
@@ -1260,6 +1272,9 @@ class ChannelPublisher:
                 return None
 
             for chosen in candidates:
+                if not story_sentences(chosen["title"], chosen.get("overview")):
+                    logger.info("Шортс «%s» пропущен: нет пригодного сюжета.", chosen["title"])
+                    continue
                 date_str = chosen["release_date"].isoformat() if chosen.get("release_date") else "nodate"
                 content_hash = generate_event_fingerprint(
                     tmdb_id=chosen["tmdb_id"],
@@ -1275,11 +1290,11 @@ class ChannelPublisher:
                 if existing_post.status == "generation_failed" and self.settings.CHANNEL_AUTO_PUBLISH:
                     await repo.update_channel_post_status(existing_post.id, "pending")
                     await session.commit()
-                    if await self.publish_post_by_id(existing_post.id):
+                    if await self.publish_post_by_id(existing_post.id, prepared_video=prepared_video):
                         await session.refresh(existing_post)
                         return existing_post
                 if existing_post.status in ("pending", "approved") and self.settings.CHANNEL_AUTO_PUBLISH:
-                    if await self.publish_post_by_id(existing_post.id):
+                    if await self.publish_post_by_id(existing_post.id, prepared_video=prepared_video):
                         await session.refresh(existing_post)
                         return existing_post
             else:
@@ -1341,7 +1356,7 @@ class ChannelPublisher:
             await session.commit()
 
             if self.settings.CHANNEL_AUTO_PUBLISH and self.settings.TELEGRAM_CHANNEL_ID and self.settings.CHANNEL_POSTING_ENABLED:
-                await self.publish_post_by_id(post.id)
+                await self.publish_post_by_id(post.id, prepared_video=prepared_video)
                 await session.refresh(post)
             elif not self.settings.CHANNEL_AUTO_PUBLISH:
                 await self.notify_admins_pending(post)
