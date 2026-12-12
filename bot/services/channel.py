@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from bot.services.digest_style import render_digest, telegram_text_length
 from bot.services.episode_reminders import episodes_on_date
-from bot.services.season_dates import season_premieres
+from bot.services.season_dates import season_premiere_number, season_premieres
 from bot.config import Settings
 from bot.db.models import ChannelPost
 from bot.db.repositories import Repository
@@ -1210,6 +1210,13 @@ class ChannelPublisher:
                             t_id = cand["tmdb_id"]
                             details = (await self.tmdb_client.get_tv_details(t_id) if m_type == "tv"
                                        else await self.tmdb_client.get_movie_details(t_id))
+                            if m_type == "tv":
+                                season = season_premiere_number(details or {}, cand["release_date"])
+                                if season is None:
+                                    logger.info("Шортс «%s» пропущен: на %s нет подтверждённого старта сезона.",
+                                                cand.get("title"), cand["release_date"])
+                                    continue
+                                cand["season_number"] = season
                             if details:
                                 if not cand.get("overview"):
                                     cand["overview"] = details.get("overview")
@@ -1244,6 +1251,9 @@ class ChannelPublisher:
                             logger.warning("Ошибка обогащения кандидата #%s: %s", cand.get("tmdb_id"), enrich_err)
 
                     candidates = sorted(filtered_candidates, key=lambda x: x["priority"])
+                elif not self.tmdb_client:
+                    # Dates from the local calendar can be weekly episode dates.
+                    candidates = [cand for cand in candidates if cand["media_type"] != "tv"]
 
             if not candidates:
                 logger.info("Нет доступных кандидатов для премьерного шортса.")
