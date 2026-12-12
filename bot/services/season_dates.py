@@ -32,3 +32,18 @@ def upcoming_season(details, today=None):
     today = today or date.today()
     return next(((number, air_date) for number, air_date in season_premieres(details)
                  if air_date >= today), (None, None))
+
+
+def season_premiere_number(details, release_date):
+    """Resolve an exact series/season launch; an ordinary episode is not a launch."""
+    if release_date is None:
+        return None
+    launches = dict(season_premieres(details))
+    # The series start can be present even when the season list is incomplete.
+    if 1 not in launches:
+        try:
+            launches[1] = date.fromisoformat(details.get("first_air_date"))
+        except (ValueError, TypeError):
+            pass
+    matches = [number for number, day in launches.items() if day == release_date]
+    return matches[0] if len(matches) == 1 else None

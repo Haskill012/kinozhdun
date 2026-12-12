@@ -20,6 +20,8 @@ import wave
 
 from PIL import Image, ImageDraw, ImageFont
 
+from bot.services.shorts_plot import story_caption, story_sentences
+
 SIZE = (1080, 1920)
 FPS = 30
 SAMPLE_RATE = 48000
@@ -137,6 +139,61 @@ def narrate(text):
     return narrate(text[:split].rstrip()) + narrate(text[split:].lstrip())
 
 
+
+def voice_text(text):
+    """Hints apply only to narration, never to title, captions or original metadata."""
+    names = {"Вуди": "В+уди", "Базз": "Б+азз", "Базза": "Б+азза",
+             "Бонни": "Б+онни", "Джесси": "Дж+есси", "Булзай": "Булз+ай"}
+    return re.sub(r"\b(?:" + "|".join(names) + r")\b",
+                  lambda match: names[match.group(0)], text.strip())
+
+
+def check_voice(pcm, sample_rate):
+    """Reject absent/near-silent clean PCM and long gaps before mixing trailer audio."""
+    import array
+    import sys
+    if len(pcm) < sample_rate // 5 or len(pcm) % 2:
+        raise ValueError("Voice check: missing or malformed narration")
+    samples = array.array("h", pcm)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    frame = max(1, sample_rate // 20)
+    quiet_limit = 80 * 80  # ~ -52 dBFS RMS; intended pauses are kept.
+    active = longest_gap = gap = 0
+    for start in range(0, len(samples), frame):
+        part = samples[start:start+frame]
+        if sum(x*x for x in part) - sum(part)**2 / len(part) >= quiet_limit * len(part):
+            active += len(part)
+            gap = 0
+        else:
+            gap += len(part)
+            longest_gap = max(longest_gap, gap)
+    if active < int(sample_rate * 0.12):
+        raise ValueError("Voice check: no usable narration signal")
+    if longest_gap > int(sample_rate * 1.75):
+        raise ValueError("Voice check: excessive silence in narration")
+    return active / sample_rate
+
+
+def checked_narration(text):
+    """One bounded repeat for malformed or missing audio, never for provider outages."""
+    prepared = voice_text(text)
+    for attempt in range(2):
+        try:
+            pcm = narrate(prepared)
+            check_voice(pcm, SAMPLE_RATE)
+            return pcm
+        except ValueError:
+            if attempt:
+                raise
+        except RuntimeError as error:
+            if "empty or malformed PCM stream" not in str(error):
+                raise
+            if attempt:
+                raise ValueError("Voice check: synthesis returned no usable narration") from error
+    raise AssertionError("Unreachable")
+
+
 def prepare_audio(beats, path, cache, *, outro_seconds=0, tempo=1):
     lengths = []
     with wave.open(str(path), "wb") as output:
@@ -148,9 +205,9 @@ def prepare_audio(beats, path, cache, *, outro_seconds=0, tempo=1):
                         raise ValueError("Cached SpeechKit clips must be 48 kHz mono PCM16 WAV.")
                     pcm = source.readframes(source.getnframes())
             else:
-                pcm = narrate(beat["speech"])
-            if len(pcm) < 2000 or len(pcm) % 2:
-                raise ValueError(f"Invalid SpeechKit audio for block {index + 1}.")
+                pcm = checked_narration(beat["speech"])
+            voiced = check_voice(pcm, SAMPLE_RATE)
+            print(f"Voice check passed: block={index + 1} active={voiced:.2f}s", flush=True)
             if tempo != 1:
                 pcm = ffmpeg("-loglevel", "error", "-f", "s16le", "-ar", SAMPLE_RATE,
                              "-ac", 1, "-i", "pipe:0", "-af", f"atempo={tempo}", "-f", "s16le",
@@ -379,7 +436,7 @@ def render(film, trailer, target, speech_directory):
         timing = inspect_trailer(trailer)
         lengths = prepare_audio(beats, voice, speech_directory,
                                 outro_seconds=0 if guide_enabled else outro_seconds,
-                                tempo=EVENING_TEMPO if is_evening and speech_directory is None else 1)
+                                tempo=1)
         length = sum(lengths) / FPS
         if is_evening and speech_directory is None and length < MIN_EVENING_SECONDS:
             raise ValueError(f"Evening narration is too short ({length:.2f}s).")
@@ -521,10 +578,13 @@ def from_tmdb(item):
     format_name = "сериал" if item["media_type"] == "tv" else "фильм"
     studio = next(company["name"].strip() for company in item["production_companies"]
                   if company.get("name", "").strip())
-    overview = " ".join(item["overview"].split())
+    overview = " ".join((item.get("overview") or "").split())
     # An ellipsis inside a sentence should not create a separate spoken block.
     overview = re.sub(r"(?:\.{3}|…)\s+(?=[а-яёa-z])", " ", overview)
-    sentences = SYNOPSIS_BREAK.split(overview)
+    sentences = [part for sentence in SYNOPSIS_BREAK.split(overview)
+                 for part in story_sentences(title, sentence)]
+    if not sentences:
+        raise ValueError("Recommendation short has no usable synopsis.")
     beats = []
     if 4 <= len(sentences[0].split()) <= 13 and len(sentences[0]) <= 95:
         hook = sentences.pop(0)
@@ -533,10 +593,13 @@ def from_tmdb(item):
     # Keep room for the setup, its development, and the payoff before the CTA.
     body_words = 0
     for sentence in sentences[:3]:
-        words = len(sentence.split())
-        if 4 <= words <= 24 and body_words + words <= 52:
-            beats.append({"caption": sentence if len(sentence) <= 95 else title, "speech": sentence})
-            body_words += words
+        # Keep long but usable synopses rather than silently dropping the story.
+        clipped = " ".join(sentence.split()[:min(32, 52 - body_words)])
+        if len(clipped.split()) >= 4:
+            beats.append({"caption": story_caption(clipped), "speech": clipped})
+            body_words += len(clipped.split())
+    if not any(not beat.get("is_title") for beat in beats):
+        raise ValueError("Recommendation short has no story beats.")
     genres = {genre["id"] for genre in item.get("genres", [])}
     if {35, 10751} <= genres:
         ending = "Если хочется семейной комедии"
@@ -550,8 +613,6 @@ def from_tmdb(item):
         ending = None
     if ending:
         beats.append({"caption": title, "speech": f"{ending} — «{title}»."})
-    else:
-        beats[-1]["caption"] = title
     return {"id": item["id"], "title": title, "beats": beats, "studio": studio, "media_type": item["media_type"],
             "is_evening": True, "label": f"{format_name.upper()}  ·  {studio}"}
 
@@ -609,3 +670,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

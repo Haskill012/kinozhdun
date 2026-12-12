@@ -24,6 +24,8 @@ HD_TRAILER_FORMAT = (
     "bv[height>1080][height<=2160][vcodec!^=av01]+ba/"
     "b[height>=1080][height<=2160][vcodec!^=av01]"
 )
+from bot.services.shorts_plot import post_overview, story_sentences
+
 logger = logging.getLogger(__name__)
 
 
@@ -70,16 +72,19 @@ def make_card(title, media_type, overview, *, ru_release_date=None, ru_platform=
     """Only explicitly confirmed Russian release metadata may appear in the card or voiceover."""
     is_series = media_type == "tv"
     returning = is_series and season is not None and season > 1
-    badge = "НОВЫЙ СЕЗОН" if returning else ("ПРЕМЬЕРА СЕРИАЛА" if is_series else "ПРЕМЬЕРА ФИЛЬМА")
+    badge = ("НОВЫЙ СЕЗОН" if returning else "ПРЕМЬЕРА СЕРИАЛА" if season == 1 else "СЕРИАЛ") if is_series else "ПРЕМЬЕРА ФИЛЬМА"
     display_title = f"{title} · {season}-й сезон" if returning else title
     if ru_release_date:
         day = date.fromisoformat(ru_release_date) if isinstance(ru_release_date, str) else ru_release_date
         release = f"{day.day} {MONTHS[day.month - 1]}"
-        release_line = f"Премьера в России — {release}."
+        release_event = "Старт сезона" if returning else "Выход" if is_series and season != 1 else "Премьера"
+        release_line = f"{release_event} в России — {release}."
     else:
         release = "Скоро"
         release_line = ""
-    sentences = re.split(r"(?<=[.!?])\s+", " ".join((overview or "").split()))
+    sentences = story_sentences(title, overview)
+    if not sentences:
+        raise ValueError("Premiere short has no usable synopsis.")
     premise_parts = []
     premise_words = 0
     for sentence in sentences:
@@ -93,15 +98,10 @@ def make_card(title, media_type, overview, *, ru_release_date=None, ru_platform=
         if premise_words >= 35 or len(premise_parts) >= 3:
             break
     premise = " ".join(premise_parts)
-    has_premise = bool(premise)
-    if has_premise:
-        words = premise.split()
-        teaser = " ".join(words[:13]).rstrip(",;:…")
-        if len(words) > 13:
-            teaser += "…"
-    else:
-        premise = display_title + "."
-        teaser = f"{display_title}\n{release}"
+    words = premise.split()
+    teaser = " ".join(words[:13]).rstrip(",;:…")
+    if len(words) > 13:
+        teaser += "…"
     spoken_title = f"{title}. Сезон {season}." if returning else f"{title}."
     beats = [
         {"caption": teaser, "speech": premise},
@@ -117,12 +117,11 @@ def make_card(title, media_type, overview, *, ru_release_date=None, ru_platform=
 
 
 def card_from_post(post):
-    overview = getattr(post, "overview", None)
     payload = post_payload(post)
     # post.air_date and post.network can describe overseas releases.
     # Use only metadata explicitly verified for Russia, including for the current season.
     return make_card(
-        post.title, post.media_type, overview or payload.get("overview"),
+        post.title, post.media_type, post_overview(post),
         ru_release_date=payload.get("ru_release_date"), ru_platform=payload.get("ru_platform"),
         season=post.season_number,
     )
