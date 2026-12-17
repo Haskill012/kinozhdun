@@ -1,6 +1,6 @@
 services:
   kinozhdun-site:
-    image: kinozhdun:site-daily-stats-v2
+    image: kinozhdun:site-stats-3c21946519f4
     container_name: kinozhdun_site_live
     environment:
       SITE_BASE_URL: https://kinojdun.ru
@@ -48,7 +48,7 @@ services:
       retries: 3
       start_period: 20s
   kinozhdun-bot:
-    image: kinozhdun:shorts-platform-cta-v1
+    image: kinozhdun:actor-autopost-20261214-081549
     mem_limit: 1280m
     memswap_limit: 1792m
     cpus: 1.0

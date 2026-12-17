@@ -28,11 +28,12 @@ WHITE = "#fffdf6"
 ROOT = Path(__file__).resolve().parent
 TRAILER_HOSTS = {"youtu.be", "www.youtube.com", "youtube.com"}
 MIN_TRAILER_HEIGHT = 1080
-EVENING_TEMPO = 1.08
-MIN_EVENING_SECONDS = 24
-SYNOPSIS_BREAK = re.compile(
-    r"(?:(?<!\.)(?<!\b[А-ЯЁA-Z])(?<!\bг)(?<!\bим)(?<!\bул)(?<!\bдр)\.(?!\.)|[!?])"
-    r"\s+(?=[«\"„]?[А-ЯЁA-Z])"
+# Openings lead straight into the title reveal on the final beat; every phrase
+# must read naturally with the title following it immediately.
+OPENINGS = (
+    "Если выбираешь, что посмотреть сегодня, вот вариант.",
+    "Итак, сегодняшняя рекомендация.",
+    "Если такой сюжет зацепил, вот название.",
 )
 
 
@@ -137,7 +138,7 @@ def narrate(text):
     return narrate(text[:split].rstrip()) + narrate(text[split:].lstrip())
 
 
-def prepare_audio(beats, path, cache, *, outro_seconds=0, tempo=1):
+def prepare_audio(beats, path, cache, *, outro_seconds=0):
     lengths = []
     with wave.open(str(path), "wb") as output:
         output.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
@@ -151,11 +152,7 @@ def prepare_audio(beats, path, cache, *, outro_seconds=0, tempo=1):
                 pcm = narrate(beat["speech"])
             if len(pcm) < 2000 or len(pcm) % 2:
                 raise ValueError(f"Invalid SpeechKit audio for block {index + 1}.")
-            if tempo != 1:
-                pcm = ffmpeg("-loglevel", "error", "-f", "s16le", "-ar", SAMPLE_RATE,
-                             "-ac", 1, "-i", "pipe:0", "-af", f"atempo={tempo}", "-f", "s16le",
-                             "pipe:1", input=pcm, capture_output=True, timeout=15).stdout
-            lead = 0 if beat.get("is_title") else round((0.08 if index == 0 else 0.10) * SAMPLE_RATE)
+            lead = round((0.08 if index == 0 else 0.10) * SAMPLE_RATE)
             tail = round((0.75 if index == len(beats) - 1 else 0.18) * SAMPLE_RATE)
             if index == len(beats) - 1:
                 tail += outro_seconds * SAMPLE_RATE
@@ -214,8 +211,7 @@ def card_overlay(film, beat, index, path):
     draw.text((108, 161), "КиноЖдун", font=font(40), fill=WHITE, anchor="lm")
     badge = film.get("badge") or ("СЕРИАЛ НА ВЕЧЕР" if film.get("media_type") == "tv" else "КИНО НА ВЕЧЕР")
     draw.text((108, 207), badge, font=font(27, "semibold"), fill=WHITE, anchor="lm")
-    has_meta = (beat.get("is_title") if film.get("is_evening") else
-                index == len(film["beats"]) - (2 if film.get("cta") and not film.get("scenora") else 1))
+    has_meta = index == len(film["beats"]) - (2 if film.get("cta") and not film.get("scenora") else 1)
     release = film.get("release") if has_meta else None
     face, lines = fit(draw, beat["caption"].replace("\n", " "), 830, 3, 91 if has_meta else 86)
     line_height = round(face.size * 1.13)
@@ -302,24 +298,19 @@ def frame_faces(trailer, starts):
     return positions
 
 
-def choose_shots(trailer, timing, pieces, *, prefer_opening_face=False, shot_seconds=2.35):
+def choose_shots(trailer, timing, pieces):
     duration, cuts, dark, _ = timing
     left, right = max(3, duration * 0.09), duration * 0.85
     if right - left < 5:
         raise ValueError("Trailer is too short for automatic editing.")
-    latest_start = right - shot_seconds - 0.05
-    gap = min(1.3, max(0.7, (latest_start - left) / pieces * 0.72))
     starts = []
     for index in range(pieces):
         middle = left + (right - left) * (index + 0.5) / pieces
         # Consider cuts as well as a nearby grid for trailers with long takes.
         candidates = cuts + [middle + shift for shift in (0, -1, 1, -2, 2, -3, 3, -4, 4)]
-        candidates += [left + index * 0.5 for index in range(int((latest_start - left) * 2) + 1)]
-        clean = [start for start in candidates if left <= start <= latest_start
-                 and all(min(b, start + shot_seconds) - max(a, start) < 0.12 for a, b in dark)]
-        available = [start for start in clean if all(abs(start - used) > gap for used in starts)]
-        if not available and prefer_opening_face:
-            available = [start for start in clean if all(abs(start - used) > 0.7 for used in starts)]
+        available = [start for start in candidates if left <= start <= right - 2.4
+                     and all(abs(start - used) > 1.3 for used in starts)
+                     and all(min(b, start + 2.35) - max(a, start) < 0.12 for a, b in dark)]
         if not available:
             raise ValueError("Too few distinct trailer frames outside black sections.")
         starts.append(min(available, key=lambda start: abs(start - middle)))
@@ -330,20 +321,14 @@ def choose_shots(trailer, timing, pieces, *, prefer_opening_face=False, shot_sec
             continue
         base = starts[index]
         alternatives = [value for value in (base + 1.1, base - 1.1, base + 2.3, base - 2.3)
-                        if left <= value <= latest_start
-                        and all(abs(value - used) > gap for used in starts if used != base)
-                        and all(min(b, value + shot_seconds) - max(a, value) < 0.12 for a, b in dark)]
+                        if left <= value <= right - 2.4
+                        and all(abs(value - used) > 1.3 for used in starts if used != base)
+                        and all(min(b, value + 2.35) - max(a, value) < 0.12 for a, b in dark)]
         if alternatives:
             for value, center in zip(alternatives, frame_faces(trailer, alternatives)):
                 if center is not None:
                     starts[index], centers[index] = value, center
                     break
-    if prefer_opening_face and centers[0] is None:
-        for index in range(1, min(4, pieces)):
-            if centers[index] is not None:
-                starts[0], starts[index] = starts[index], starts[0]
-                centers[0], centers[index] = centers[index], centers[0]
-                break
     return iter((start + 0.04, center if center is not None else 0.5)
                 for start, center in zip(starts, centers))
 
@@ -367,26 +352,19 @@ def render(film, trailer, target, speech_directory):
     from bot.services.shorts_outro import DEFAULT_LINE, OUTRO_SECONDS, add_outro
 
     guide_enabled = film.get("is_premiere") and os.environ.get("SCENORA_GUIDE_ENABLED") == "1"
-    is_evening = film.get("is_evening", False)
-    outro_seconds = OUTRO_SECONDS if speech_directory is None and not is_evening else 0
+    outro_seconds = OUTRO_SECONDS if speech_directory is None else 0
     if guide_enabled:
         film = {**film, "scenora": True, "beats": film["beats"][:-1]}
     target.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=target.parent) as directory:
-        work = Path(directory).resolve()
+        work = Path(directory)
         voice = work / "voice.wav"
         beats = film["beats"]
         timing = inspect_trailer(trailer)
         lengths = prepare_audio(beats, voice, speech_directory,
-                                outro_seconds=0 if guide_enabled else outro_seconds,
-                                tempo=EVENING_TEMPO if is_evening and speech_directory is None else 1)
-        length = sum(lengths) / FPS
-        if is_evening and speech_directory is None and length < MIN_EVENING_SECONDS:
-            raise ValueError(f"Evening narration is too short ({length:.2f}s).")
-        shot_seconds = 2.85 if is_evening else 2.35
-        counts = [math.ceil(frames / (shot_seconds * FPS)) for frames in lengths]
-        automatic = choose_shots(trailer, timing, sum(counts), prefer_opening_face=is_evening,
-                                 shot_seconds=shot_seconds)
+                                outro_seconds=0 if guide_enabled else outro_seconds)
+        counts = [math.ceil(frames / (2.35 * FPS)) for frames in lengths]
+        automatic = choose_shots(trailer, timing, sum(counts))
         parts = []
         for index, (beat, frames, count) in enumerate(zip(beats, lengths, counts)):
             overlay = work / f"overlay-{index}.png"
@@ -399,6 +377,7 @@ def render(film, trailer, target, speech_directory):
                 parts.append(part)
         playlist = work / "shots.txt"
         playlist.write_text("".join(f"file '{part.name}'\n" for part in parts), encoding="ascii")
+        length = sum(lengths) / FPS
         mix = ("[1:a]aformat=sample_rates=48000:channel_layouts=stereo,"
                "loudnorm=I=-16:TP=-2:LRA=7,asplit=2[voice][key];"
                "[0:a]volume=0.32[bed];"
@@ -484,18 +463,11 @@ def trailer_urls(media_type, item, today):
 def automatic_candidates(output_dir, media_type, excluded=()):
     is_tv = media_type == "tv"
     date_key = "first_air_date" if is_tv else "release_date"
-    discover_date = "first_air_date" if is_tv else "primary_release_date"
-    max_age = int(os.getenv("EVENING_MAX_TV_AGE_YEARS" if is_tv else "EVENING_MAX_MOVIE_AGE_YEARS",
-                            "5" if is_tv else "3"))
-    now = date.today()
-    today = now.isoformat()
-    earliest = now.replace(year=now.year - max_age,
-                           day=28 if (now.month, now.day) == (2, 29) else now.day).isoformat()
+    discover_key = "first_air_date.lte" if is_tv else "primary_release_date.lte"
+    today = date.today().isoformat()
     for page in range(1, 4):
         results = tmdb(f"discover/{media_type}", language="ru-RU", sort_by="popularity.desc",
-                       page=page, include_adult="false",
-                       **{f"{discover_date}.gte": earliest, f"{discover_date}.lte": today,
-                          "vote_count.gte": 250})
+                       page=page, include_adult="false", **{discover_key: today, "vote_count.gte": 250})
         for item in results.get("results", []):
             item_id = int(item["id"])
             prefix = "tmdb-tv" if is_tv else "tmdb"
@@ -504,7 +476,7 @@ def automatic_candidates(output_dir, media_type, excluded=()):
             details = tmdb(f"{media_type}/{item_id}", language="ru-RU")
             title = details.get("name" if is_tv else "title") or ""
             air_date = details.get(date_key) or ""
-            if not earliest <= air_date <= today or not details.get("overview"):
+            if not air_date or air_date > today or not details.get("overview"):
                 continue
             if not re.search("[А-Яа-яЁё]", title):
                 continue
@@ -521,39 +493,26 @@ def from_tmdb(item):
     format_name = "сериал" if item["media_type"] == "tv" else "фильм"
     studio = next(company["name"].strip() for company in item["production_companies"]
                   if company.get("name", "").strip())
-    overview = " ".join(item["overview"].split())
-    # An ellipsis inside a sentence should not create a separate spoken block.
-    overview = re.sub(r"(?:\.{3}|…)\s+(?=[а-яёa-z])", " ", overview)
-    sentences = SYNOPSIS_BREAK.split(overview)
-    beats = []
-    if 4 <= len(sentences[0].split()) <= 13 and len(sentences[0]) <= 95:
-        hook = sentences.pop(0)
-        beats.append({"caption": hook, "speech": hook})
-    beats.append({"caption": title, "speech": f"«{title}».", "is_title": True})
-    # Keep room for the setup, its development, and the payoff before the CTA.
-    body_words = 0
-    for sentence in sentences[:3]:
-        words = len(sentence.split())
-        if 4 <= words <= 24 and body_words + words <= 52:
-            beats.append({"caption": sentence if len(sentence) <= 95 else title, "speech": sentence})
-            body_words += words
-    genres = {genre["id"] for genre in item.get("genres", [])}
-    if {35, 10751} <= genres:
-        ending = "Если хочется семейной комедии"
-    elif 9648 in genres:
-        ending = "Если хочется разгадать загадку"
-    elif 53 in genres:
-        ending = "Если хочется триллера"
-    elif 35 in genres:
-        ending = "Если хочется комедии"
-    else:
-        ending = None
-    if ending:
-        beats.append({"caption": title, "speech": f"{ending} — «{title}»."})
-    else:
-        beats[-1]["caption"] = title
+    sentences = re.split(r"(?<=[.!?])\s+", item["overview"].strip())
+    premise = sentences[0].split()
+    if not 4 <= len(premise) <= 24:
+        raise ValueError("The synopsis opening does not fit this format.")
+    teaser = " ".join(premise[:9]).rstrip(",;:…")
+    if len(premise) > 9:
+        teaser += "…"
+    # The opening promises the title, so it belongs to the title beat itself:
+    # the reveal must be the very next thing the viewer hears.
+    opening = OPENINGS[int(item["id"]) % len(OPENINGS)]
+    beats = [
+        {"caption": teaser, "speech": sentences[0]},
+        {"caption": title, "speech": f"{opening} «{title}»."},
+    ]
+    if len(sentences) > 1 and 4 <= len(sentences[1].split()) <= 22:
+        words = sentences[1].split()
+        caption = " ".join(words[:9]).rstrip(",;:…") + "…" if len(words) > 9 else sentences[1]
+        beats.insert(1, {"caption": caption, "speech": sentences[1]})
     return {"id": item["id"], "title": title, "beats": beats, "studio": studio, "media_type": item["media_type"],
-            "is_evening": True, "label": f"{format_name.upper()}  ·  {studio}"}
+            "label": f"{format_name.upper()}  ·  {studio}"}
 
 
 def available_candidates(output_dir, kind, excluded, *, prefer=None):
