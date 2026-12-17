@@ -1,0 +1,39 @@
+name: Canonical source guard
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Compile application
+        run: python -m compileall -q bot website max_bot vk_bot shared
+      - name: Run regression tests
+        run: >-
+          python -m unittest
+          tests.test_scheduler
+          tests.test_shorts_publisher
+          tests.test_handlers_flow
+          tests.test_analytics
+          tests.test_service_fixes
+          tests.test_max_channel_sync
+      - name: Reject committed runtime or secret files
+        shell: bash
+        run: |
+          bad=$(git ls-files |
+            grep -E '(^|/)(\.env($|\.)|.*\.(db|sqlite|sqlite3)$|id_rsa|id_ed25519|output/)' |
+            grep -vE '(^|/)\.env\.example$' || true)
+          if [ -n "$bad" ]; then
+            echo "$bad"
+            echo "Runtime data or secrets must not be committed"
+            exit 1
+          fi
