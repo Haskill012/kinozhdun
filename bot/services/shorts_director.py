@@ -43,6 +43,14 @@ def pitch_span(pcm):
     return float(12 * np.log2(high / low))
 
 
+def trim_edges(pcm):
+    import numpy as np
+    active = np.flatnonzero(np.abs(np.frombuffer(pcm, dtype="<i2").astype(float)) > 140)
+    if not active.size:
+        return pcm
+    return pcm[max(0, int(active[0])-2400)*2:(int(active[-1])+4800)*2]
+
+
 def perform(line, voice, tone, synth):
     profile = delivery(voice, tone)
     first = synth(line, profile=profile)
@@ -66,10 +74,13 @@ def perform(line, voice, tone, synth):
             if delta < distance:
                 distance, best = delta, take
     tempo = {"quiet": .96, "tense": .93, "curious": 1.035, "urgent": 1.105, "warm": 1.02}[tone]
+    # A small register shift (under one semitone), independent of speaking rate.
+    pitch = {"quiet": .98, "tense": .955, "curious": 1.05, "urgent": 1.025, "warm": 1.}[tone]
+    filters = f"asetrate={round(48000*pitch)},aresample=48000,atempo={tempo/pitch}"
     raw = ["-f", "s16le", "-ar", "48000", "-ac", "1"]
     return subprocess.run([encoder(), "-loglevel", "error", *raw, "-i", "pipe:0",
-                           "-af", f"atempo={tempo}", *raw, "pipe:1"],
-                          input=best, stdout=subprocess.PIPE, check=True, timeout=15).stdout
+                           "-af", filters, *raw, "pipe:1"],
+                          input=trim_edges(best), stdout=subprocess.PIPE, check=True, timeout=15).stdout
 
 
 def direct(facts, source, target, telegram=None):

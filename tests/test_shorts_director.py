@@ -112,6 +112,7 @@ def test_denis_takes(monkeypatch):
     def tone(freq):
         return (8000*np.sin(np.arange(24000)*freq*2*np.pi/48000)).astype("<i2").tobytes()
     flat = tone(120)*2
+    assert len(flat) < len(d.trim_edges(bytes(48000)+flat+bytes(48000))) < len(flat)+15000
     lively = tone(120)+tone(190)
     assert d.pitch_span(flat) < 1 and 7 < d.pitch_span(lively) < 9
     takes = iter([flat, lively])
