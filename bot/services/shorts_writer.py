@@ -73,7 +73,10 @@ tense для паузы, urgent для действия, warm для пригл�
 5. Кульминация: один открытый вопрос с tone curious и знаком вопроса. Сначала ударный вопрос
 из двух-четырёх слов, затем после запятой конкретная угроза или цена выбора. Всего 6–9 слов.
 Ритмический эталон «Что она выберет, когда привычный мир рушится?». Не повторяй его текст.
-Меняй конструкцию: «Кому довериться, если …?», «Как …, когда …?», «Зачем …, если …?».
+Строй вопрос вокруг уникального действия из этой истории. Меняй вопросительное слово и глагол.
+Поле recent_scripts содержит чужие реплики только для проверки повторов. Никогда не бери из них факты.
+Сравни заход, поворот, вопрос и приглашение со всеми примерами. Меняй саму конструкцию,
+не только имена, местоимения или вторую часть вопроса. Чередуй типы заходов и пользу подписки.
 Дай вопросу повиснуть, без ответа и без второго вопроса в соседней реплике.
 6. Короткое тёплое приглашение с пользой для зрителя. Оставь перед ним место для вдоха.
 Не описывай эмоции словами, не пиши ремарки. Не придумывай угроз и выборов вне исходных фактов."""
@@ -197,6 +200,49 @@ def issues(beats, premiere):
     return problems
 
 
+HISTORY_SIZE = 12
+
+
+def recent_scripts(db):
+    return [json.loads(row[0]) for row in db.execute(
+        "SELECT lines FROM script_history ORDER BY id DESC LIMIT ?", (HISTORY_SIZE,))]
+
+
+def tokens(line):
+    return re.findall(r"[а-яa-z0-9]+", line.casefold().replace("ё", "е"))
+
+
+def question_key(line):
+    words = tokens(line.partition(",")[0])
+    # Ignore pronoun swaps and intensifiers before the central verb.
+    return [word for word in words if word not in {
+        "же", "бы", "теперь", "тут", "вообще", "ему", "ей", "им", "нам", "тебе",
+        "она", "он", "они", "ты", "мы", "вы", "можно", "еще", "все"}][:2]
+
+
+def repetition_issues(lines, recent):
+    if len(lines) != 6:
+        return []
+    problems = []
+    question = question_key(lines[4])
+    if question == ["кому", "довериться"] or any(
+            question and question == question_key(old[4]) for old in recent):
+        problems.append("Пятая реплика повторяет вопрос. Измени начало и ключевое действие: "
+                        + lines[4].partition(",")[0])
+    prior = [[tokens(line) for line in old] for old in recent]
+    for index, line in enumerate(lines):
+        words = tokens(line)
+        if not words:
+            continue
+        if any(words in old for old in prior):
+            problems.append(f"Реплика {index+1} уже звучала. Перепиши её целиком")
+        elif index in (0, 5) and any(words[:3] == old[index][:3] for old in prior):
+            problems.append(f"Реплика {index+1}: замени повторяющееся начало и конструкцию")
+        elif index in (1, 2, 3) and any(words[:4] == old[i][:4] for old in prior for i in (1, 2, 3)):
+            problems.append(f"Реплика {index+1}: перестрой начало повествования")
+    return problems
+
+
 def editorial(facts, key=None):
     drafts = []
     credit_angle = "актёр или режиссёр из данных и его связь с проектом" if any(
@@ -220,6 +266,7 @@ def editorial(facts, key=None):
         usage.append(result["usage"])
         candidate = result["beats"]
         feedback = issues(candidate, facts.get("premiere") or facts.get("rubric") == "premiere")
+        feedback.extend(repetition_issues([b["speech"] for b in candidate], facts.get("recent_scripts", [])))
         if attempt and not feedback:
             return candidate, usage
     raise ValueError("Script failed final review")
@@ -231,13 +278,26 @@ def reviewed(facts):
     path = Path(os.getenv("SHORTS_USAGE_DB", "/app/data/director.sqlite3"))
     with sqlite3.connect(path) as db:
         db.execute("CREATE TABLE IF NOT EXISTS scripts (ts INTEGER, title TEXT, usage TEXT)")
+        db.execute("CREATE TABLE IF NOT EXISTS script_history (id INTEGER PRIMARY KEY, lines TEXT NOT NULL)")
         db.execute("BEGIN IMMEDIATE")
         used = db.execute("SELECT count(*) FROM scripts WHERE ts >= strftime('%s','now','start of month')").fetchone()[0]
         if used >= int(os.getenv("SHORTS_MONTHLY_ATTEMPTS", "120")):
             raise ValueError("Monthly script limit reached")
         row = db.execute("INSERT INTO scripts VALUES(?,?,NULL)", (int(time.time()), facts["title"])).lastrowid
         db.commit()
-        beats, calls = editorial(facts)
-        usage = json.dumps(calls)
-        db.execute("UPDATE scripts SET usage=? WHERE rowid=?", (usage, row))
-    return beats
+        calls = []
+        for _ in range(2):
+            # Do not hold a database lock during DeepSeek calls.
+            beats, usage = editorial(dict(facts, recent_scripts=recent_scripts(db)))
+            calls.extend(usage)
+            lines = [b["speech"] for b in beats]
+            db.execute("BEGIN IMMEDIATE")
+            if repetition_issues(lines, recent_scripts(db)):
+                db.rollback()  # Another worker may have just accepted a similar script.
+                continue
+            db.execute("INSERT INTO script_history(lines) VALUES (?)", (json.dumps(lines, ensure_ascii=False),))
+            db.execute("DELETE FROM script_history WHERE id NOT IN "
+                       "(SELECT id FROM script_history ORDER BY id DESC LIMIT ?)", (HISTORY_SIZE,))
+            db.execute("UPDATE scripts SET usage=? WHERE rowid=?", (json.dumps(calls), row))
+            return beats
+        raise ValueError("Concurrent script collision")

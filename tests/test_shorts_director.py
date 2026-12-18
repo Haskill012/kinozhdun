@@ -27,6 +27,48 @@ def test_limits(monkeypatch, tmp_path):
         w.reviewed(dict(title="Тест"))
 
 
+def test_history_rewrite_across_rubrics(monkeypatch, tmp_path):
+    import sqlite3
+    path = tmp_path / "director.sqlite3"
+    monkeypatch.setenv("SHORTS_USAGE_DB", str(path))
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE scripts (ts INTEGER, title TEXT, usage TEXT)")
+        db.execute("INSERT INTO scripts VALUES (0, 'legacy', NULL)")
+    seen = []
+    def fake(facts, *args, **kwargs):
+        seen.append(facts["recent_scripts"])
+        beats = script()
+        if facts["premiere"]:
+            beats = [dict(b, speech=line) for b, line in zip(beats, [
+                "Один звук выдаст всю семью.", "В фильме «Тихое место» опасно шуметь.",
+                "Даже дети общаются жестами.", "Шорох привлекает монстров.",
+                "Как ей сохранить тишину, если дети заплачут?",
+                "Добавь в КиноЖдун — напомним о премьере."])]
+            if any("повторяет вопрос" in f for f in kwargs.get("feedback", [])):
+                beats[4]["speech"] = "Чем отвлечь монстров, если дети заплачут?"
+        return dict(beats=beats, usage={})
+    monkeypatch.setattr(w, "write", fake)
+    first = w.reviewed(dict(title="Фоллаут", premiere=False))
+    second = w.reviewed(dict(title="Тихое место", premiere=True))
+    assert second[4]["speech"].startswith("Чем отвлечь")
+    assert seen[0] == [] and seen[-1] == [[b["speech"] for b in first]]
+    with sqlite3.connect(path) as db:
+        assert len(w.recent_scripts(db)) == 2
+        assert db.execute("SELECT count(*) FROM scripts").fetchone()[0] == 3
+
+
+def test_repeated_constructions():
+    old = [b["speech"] for b in script()]
+    old[4] = "Кому довериться, если ресурсы важнее человека?"
+    new = old.copy()
+    new[4] = "КОМУ же ему довериться, когда дома ждут?"
+    new[0] = "Ты бы открыл окно?"
+    new[-1] = "Подпишись! Подберем ещё комедию."
+    assert len(w.repetition_issues(new, [old])) == 6
+    new[4] = "Кому оставить ключи, если пора уходить?"
+    assert len(w.repetition_issues(new, [old])) == 5
+
+
 def test_no_key(monkeypatch):
     monkeypatch.delenv("SHORTS_KEY_FILE", raising=False)
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
