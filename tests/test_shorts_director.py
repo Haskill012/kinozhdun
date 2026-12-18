@@ -91,6 +91,13 @@ def test_three_drafts_and_edit(monkeypatch):
     assert calls[4]["polish"] and "повтор" in str(calls[5]["feedback"])
 
 
+def test_fallout_review():
+    beats = script()
+    beats[0]["speech"] = "Девушка покидает бункер спустя двести девятнадцать лет."
+    beats[-1]["speech"] = "Подпишись — соберём для тебя подборку постапокалипсиса на вечер."
+    assert len(w.issues(beats, False)) >= 2
+
+
 def test_cta_and_contrast():
     beats = script()
     assert w.issues(beats, True)
