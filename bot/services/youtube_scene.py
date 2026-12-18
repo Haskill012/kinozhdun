@@ -27,8 +27,11 @@ def eligible(meta):
 
 
 def movies(work):
+    from .evening_trailer import encoder
     from yt_dlp import YoutubeDL
     from yt_dlp.utils import DownloadError
+    # yt-dlp discovers mergers by executable name. imageio ships a versioned binary.
+    (work / "ffmpeg").symlink_to(encoder())
     query = quote_plus("короткометражный фильм драма комедия")
     options = dict(quiet=True, no_warnings=True, socket_timeout=12, retries=1,
                    extractor_retries=1, cachedir=False, playlistend=18)
@@ -45,7 +48,8 @@ def movies(work):
         target = work / (ident + ".mp4")
         url = "https://www.youtube.com/watch?v=" + ident
         try:
-            with YoutubeDL(dict(options, format="b[ext=mp4][height<=1080]", noplaylist=True,
+            with YoutubeDL(dict(options, format="bv[ext=mp4][height<=1080][protocol=https]+ba[ext=m4a][protocol=https]/bv[height<=1080]+ba/b",
+                                ffmpeg_location=str(work), merge_output_format="mp4", noplaylist=True,
                                 max_filesize=400_000_000, outtmpl=str(target))) as client:
                 data = client.extract_info(url, download=False)
                 if not eligible(data) or data["id"] != ident:
