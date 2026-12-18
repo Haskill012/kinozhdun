@@ -11,52 +11,19 @@ DURATION = 7.65
 
 
 def tracking_frames(directory, title, duration, series=False):
-    """Short direct-link Telegram storyboard, rendered locally without a worker."""
-    import math
-    from PIL import Image, ImageDraw
-    from .evening_trailer import font
-
-    ink, lime = "#0d2424", "#d4fa58"
-    label = title if len(title) <= 24 else title[:21].rstrip() + "…"
-    for index in range(math.ceil(duration*15)+1):
-        t = index / 15
-        layer = Image.new("RGBA", (940, 990))
-        draw = ImageDraw.Draw(layer)
-
-        def center(y, text, size, color=ink):
-            while size > 20 and draw.textlength(text, font=font(size)) > 790:
-                size -= 1
-            draw.text((470, y), text, fill=color, font=font(size), anchor="mm")
-
-        top = round(330 + 95 * max(0, 1-t/.32)**3)
-        draw.rounded_rectangle((34, top, 906, top+475), 50, "#c8e6dc")
-        draw.rounded_rectangle((34, top, 906, top+126), 50, "#f3fcf8")
-        draw.rectangle((34, top+70, 906, top+126), "#f3fcf8")
-        draw.ellipse((68, top+18, 158, top+108), ink)
-        draw.text((113, top+60), "К", font=font(53), fill=lime, anchor="mm")
-        center(top+45, "КиноЖдун", 44)
-        center(top+94, "бот в Telegram", 30, "#49736a")
-        draw.rounded_rectangle((71, top+154, 869, top+284), 27, "white")
-        center(top+216, label, 48)
-        pressed = t >= 1.35
-        d = round(10 * max(0, 1-abs(t-1.35)/.14))
-        draw.rounded_rectangle((71+d, top+301+d, 869-d, top+431-d), 27, ink if pressed else "#1278b8")
-        if pressed:
-            draw.line([(163, top+363), (180, top+381), (213, top+342)], fill=lime, width=8)
-        center(top+364, "В списке ожидания" if pressed else f"Отслеживать «{label}»", 41,
-               lime if pressed else "white")
-        if 1.05 < t < 1.65:
-            r = int(14+80*abs(t-1.35))
-            draw.ellipse((727-r, top+405-r, 727+r, top+405+r), outline="white", width=5)
-        if t >= 2.55:
-            y = round(48-285*max(0, 1-(t-2.55)/.27)**3)
-            draw.rounded_rectangle((34,y,906,y+242), 40, "#f6fbff")
-            center(y+53, "КиноЖдун   ·   Пример уведомления", 33, "#38736a")
-            center(y+120, label, 44)
-            center(y+187, "Вышла новая серия" if series else "Премьера состоялась", 42)
-        if t >= .3:
-            center(905, "Открой бота под видео", 51, lime)
-        layer.save(directory / f"track-{index:03}.png", compress_level=1)
+    """Collect the original offline Chrome recording through the Scenora job queue."""
+    with TemporaryDirectory(prefix="guide-", dir=QUEUE) as tmp:
+        job = Path(tmp)
+        os.chmod(job, 0o770)
+        (job/"job.json").write_text(json.dumps(dict(title=title, series=series, duration=duration)))
+        (job/"ready").touch()
+        deadline = time.monotonic() + 210
+        while not (job/"done").exists():
+            if (job/"failed").exists() or time.monotonic() >= deadline:
+                raise RuntimeError("Scenora worker failed or timed out")
+            time.sleep(.5)
+        import shutil
+        shutil.copytree(job/"frames", directory)
 
 
 def append_guide(film, intro, length, trailer, timing, target):

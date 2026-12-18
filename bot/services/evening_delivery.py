@@ -89,8 +89,12 @@ def render_candidate(work, seen, prefer, recent=()):
             target = work / "recommendation.mp4"
             try:
                 from bot.services.shorts_director import direct
+                telegram = None
+                if (kind == "tv" and item.get("status") == "Returning Series"
+                        and os.getenv("SCENORA_GUIDE_ENABLED") == "1"):
+                    telegram = work / f"telegram-{item['id']}.mp4"
                 if not direct(dict(title=item["title"], overview=item["overview"], premiere=False,
-                                   format=kind), trailer, target):
+                                   format=kind, tmdb_id=item["id"]), trailer, target, telegram):
                     video.render(card, trailer, target, None)
             except (ValueError, subprocess.SubprocessError) as error:
                 logger.warning("Пропущен трейлер TMDB %s/%s (%s).", kind, item["id"], type(error).__name__)
@@ -163,7 +167,11 @@ async def publish_evening_short(publisher, prepared=None):
                 logger.info("Рекомендация %s/%s зарегистрирована другим запуском.", kind, tmdb_id)
                 return None
         logger.info("Выпуск «%s» #%s: %s", rubric, post.id, title)
-        await publisher.publish_post_by_id(post.id, prepared_video=path)
+        variant = work / f"telegram-{tmdb_id}.mp4"
+        if variant.is_file():
+            await publisher.publish_post_by_id(post.id, prepared_video=path, prepared_telegram=variant)
+        else:
+            await publisher.publish_post_by_id(post.id, prepared_video=path)
         # Season marker zero is reserved for recommendation captions by the two uploaders.
         staged = work / "scanners.mp4"
         await asyncio.to_thread(shutil.copyfile, path, staged)

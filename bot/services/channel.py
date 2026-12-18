@@ -520,7 +520,8 @@ class ChannelPublisher:
             await session.refresh(post)
             return post
 
-    async def publish_post_by_id(self, post_id: int, *, prepared_video: Optional[Path] = None) -> bool:
+    async def publish_post_by_id(self, post_id: int, *, prepared_video: Optional[Path] = None,
+                                 prepared_telegram: Optional[Path] = None) -> bool:
         """Публикует конкретный пост из очереди (используется админ-панелью при подтверждении)."""
         if not self.settings.TELEGRAM_CHANNEL_ID:
             logger.error("TELEGRAM_CHANNEL_ID не задан!")
@@ -609,7 +610,7 @@ class ChannelPublisher:
 
             telegram_confirmed = False
             try:
-                telegram_video = video_path
+                telegram_video = prepared_telegram or video_path
                 if post.post_type == "premiere" and shorts_pub and video_path:
                     import os
                     if os.getenv("SCENORA_GUIDE_ENABLED") == "1":

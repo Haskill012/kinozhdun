@@ -52,6 +52,12 @@ shot — подходящий план из face (реакция), wide (про�
 tense для паузы, urgent для действия, warm для приглашения. Сделай финальную реплику самостоятельной.
 Никаких выдуманных сцен, упоминаний платформ, непроверенных дат и слов «заходит», «зайдёт», «без лишних поисков»."""
     prompt += " Рекомендуй жанр или конкретную ситуацию, не приписывай зрителю любовь к страхам или болезням. Говори «в фильме», если название не склоняется."
+    if any(facts.get(k) for k in ("cast", "directors", "creators")):
+        prompt += """ Если это усиливает рекомендацию, назови одного актёра из cast, режиссёра из directors
+или создателя из creators. Используй точное имя в именительном падеже. Не придумывай роли и награды.
+Упоминай другую работу только из shared_credit, называй человека и его точную функцию.
+Вместо обобщения «от создателей» скажи «режиссёр фильма ...» или «создатель сериала ...».
+Не перечисляй титры и не читай рейтинг вслух."""
     if angle:
         prompt += " Направление захода: " + angle
     if facts.get("rubric") == "discovery":
@@ -98,7 +104,9 @@ def attributed(url, post):
 
 def editorial(facts, key=None):
     drafts = []
-    for angle in ("короткий вопрос зрителю", "необычная деталь", "дилемма героя"):
+    credit_angle = "актёр или режиссёр из данных и его связь с проектом" if any(
+        facts.get(k) for k in ("cast", "directors", "creators")) else "необычная деталь"
+    for angle in ("короткий вопрос зрителю", credit_angle, "дилемма героя"):
         try:
             drafts.append(write(facts, key, angle=angle))
         except (ValueError, KeyError, TypeError):
@@ -106,6 +114,9 @@ def editorial(facts, key=None):
     if not drafts:
         raise ValueError("No valid drafts")
     final = write(facts, key, draft=[item["beats"] for item in drafts])
+    speech = " ".join(b["speech"] for b in final["beats"]).casefold()
+    if "от создател" in speech or "от авторов" in speech:
+        raise ValueError("Unattributed creator claim")
     return final["beats"], [item["usage"] for item in [*drafts, final]]
 
 

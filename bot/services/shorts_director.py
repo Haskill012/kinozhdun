@@ -25,21 +25,31 @@ def direct(facts, source, target, telegram=None):
     if not enabled() or not facts.get("overview"):
         return False
     try:
+        logo = rating = None
+        if facts.get("tmdb_id"):
+            from .shorts_credits import enrich
+            try:
+                facts, logo, rating = enrich(facts)
+            except (KeyError, RuntimeError, ValueError, OSError, TypeError) as error:
+                logging.getLogger(__name__).warning("Optional credits unavailable: %s", type(error).__name__)
         beats = reviewed(facts)
         voice = os.getenv("SHORTS_HOST", "denis")
-        score = os.getenv("SHORTS_SCORE", "pulse")
+        assets = dict(logo=logo, rating=rating)
         tones = {b["speech"]: b.get("tone", "warm") for b in beats}
 
         @lru_cache(maxsize=12)
         def speak(line):
             return speech_kit(line, profile=delivery(voice, tones.get(line, "warm")))
 
-        produce(source, facts["title"], beats, target, synth=speak, score=score)
+        produce(source, facts["title"], beats, target, synth=speak, **assets)
         if telegram:
-            last = dict(speech="Нажми «Отслеживать». Бот напомнит о премьере.", shot="wide", tone="warm")
+            line = ("Введи название в КиноЖдуне и нажми «Следить за продолжением». Бот сообщит, когда выйдет новая серия."
+                    if facts.get("format") == "tv" else
+                    "Введи название в КиноЖдуне и нажми «Следить за премьерой». Бот напомнит о выходе фильма.")
+            last = dict(speech=line, shot="wide", tone="warm")
             try:
                 produce(source, facts["title"], [*beats[:-1], last], telegram,
-                        synth=speak, guide=True, score=score, series=facts.get("format") == "tv")
+                        synth=speak, guide=True, series=facts.get("format") == "tv", **assets)
             except Exception as error:
                 logging.getLogger(__name__).warning("Telegram guide fallback: %s", type(error).__name__)
         return True
@@ -186,9 +196,9 @@ def dub(beats, path, synth):
 
 
 def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
-            guide=False, score="pulse", series=False):
-    from .shorts_score import compose
-    from .scenora_guide import tracking_frames
+            guide=False, score=None, series=False, frames=None, logo=None, rating=None):
+    from .shorts_credits import panel
+    from .scenora_guide import DURATION, tracking_frames
     source, target = source.resolve(), target.resolve()
     with TemporaryDirectory(dir=target.parent) as directory:
         work = Path(directory)
@@ -210,8 +220,10 @@ def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
             ends.append(words[min(len(words)-1, index)][0])
         cue = ends[-1] if guide else None
         if guide:
-            duration = max(duration, cue + 4.8)
-            tracking_frames(work, title, duration-cue, series)
+            duration = max(duration, cue + DURATION)
+            if frames is None:
+                frames = work / "frames"
+                tracking_frames(frames, title, DURATION, series)
         shots = [s for s in analyze(source)
                  if all(s[0] >= b or s[0] + s[1] <= a for a, b in exclude)]
         try:
@@ -233,12 +245,6 @@ def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
         centers = frame_faces(source, [a for a, _ in parts])
         visible = [w for w in words if cue is None or w[0] < cue]
         (work / "sub.ass").write_text(captions(title, visible, cue or duration), encoding="utf8")
-        cuts = []
-        elapsed = 0
-        for _, length in parts:
-            cuts.append(elapsed)
-            elapsed += length
-        compose(work / "score.wav", duration, cuts, cue, score)
         playlist = []
         for i, ((start, length), center) in enumerate(zip(parts, centers, strict=True)):
             name = f"{i}.mp4"
@@ -249,22 +255,29 @@ def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
                "-c:a", "aac", "-ar", 48000, work / name)
             playlist.append(f"file '{name}'\nduration {length}")
         (work / "list.txt").write_text("\n".join(playlist), encoding="ascii")
-        fade = cue if guide else duration - .5
-        mix = ("[1:a]loudnorm=I=-15:TP=-2:LRA=7,apad,asplit=2[v][k];"
-               f"[0:a]volume=0.075,lowpass=f=950,afade=t=out:st={fade}:d=0.45[bg];"
-               "[2:a]loudnorm=I=-21:TP=-4:LRA=10[score];"
-               "[bg][score]amix=inputs=2:normalize=0[bed];"
-               "[bed][k]sidechaincompress=threshold=0.045:ratio=2.2:attack=18:release=240[d];"
-               f"[d][v]amix=inputs=2:normalize=0,alimiter=limit=0.92:latency=1,afade=t=out:st={duration-.32}:d=0.3[a];"
+        mix = ("[1:a]aformat=sample_rates=48000:channel_layouts=stereo,"
+               "loudnorm=I=-16:TP=-2:LRA=7,apad,asplit=2[voice][key];"
+               "[0:a]volume=0.32[bed];"
+               "[bed][key]sidechaincompress=threshold=0.025:ratio=10:attack=12:release=180[duck];"
+               f"[duck][voice]amix=inputs=2:duration=first:normalize=0,afade=t=out:st={duration-.32}:d=0.32,"
+               "loudnorm=I=-15:TP=-1.5:LRA=8[a];"
                "[0:v]scale=1080:1920,setsar=1,fps=30,ass=sub.ass,tpad=stop_mode=clone:stop_duration=0.5")
         extra = []
         if guide:
-            extra = ["-framerate", "15", "-i", "track-%03d.png"]
-            mix += (f",boxblur=12:2:enable='gte(t,{cue})',drawbox=c=black@0.58:t=fill:enable='gte(t,{cue})'[scene];"
-                    f"[3:v]setpts=PTS+{cue}/TB[layer];[scene][layer]overlay=55:415:enable='gte(t,{cue})'")
+            extra = ["-framerate", "30", "-i", str(frames.resolve()/"%03d.png")]
+            mix += (f",boxblur=3:1:enable='gte(t,{cue})'[scene];"
+                    f"[2:v]scale=930:-2,format=rgba,fade=in:d=0.16:alpha=1,fade=out:st=7.2:d=0.35:alpha=1,setpts=PTS+{cue}/TB[layer];"
+                    f"[scene][layer]overlay=(W-w)/2:(H-h)/2:enable='gte(t,{cue})'")
+        if logo or rating:
+            panel(work/"credits.png", logo, rating)
+            extra.extend(["-loop", "1", "-framerate", "30", "-i", "credits.png"])
+            end = min(9, (cue or duration)-.8)
+            mix += (f"[base];[{3 if guide else 2}:v]format=rgba,fade=in:st=3:d=0.3:alpha=1,"
+                    f"fade=out:st={end-.3}:d=0.3:alpha=1[credits];"
+                    f"[base][credits]overlay=x='65-130*max(0,1-(t-3)*3)':y=320:enable='between(t,3,{end})'")
         mix += "[picture]"
         subprocess.run([encoder(), "-nostdin", "-loglevel", "error", "-f", "concat", "-safe", "0",
-                        "-i", "list.txt", "-i", voice.name, "-i", "score.wav", *extra,
+                        "-i", "list.txt", "-i", voice.name, *extra,
                         "-filter_complex_threads", "3", "-filter_complex", mix, "-map", "[picture]", "-map", "[a]",
                         "-t", str(duration), "-c:v", "libx264", "-preset", "veryfast", "-crf", "19",
                         "-threads", "4", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000",

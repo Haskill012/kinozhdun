@@ -806,7 +806,7 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
         from .shorts_director import direct
         from .premiere_trailer import post_payload
         facts = dict(title=post.title, overview=post_payload(post).get("overview"),
-                     premiere=True, format=post.media_type)
+                     premiere=True, format=post.media_type, tmdb_id=post.tmdb_id)
         from uuid import uuid4
         telegram = work_dir / (uuid4().hex + ".preview")
         if not await asyncio.to_thread(direct, facts, trailer_raw, staged_path,

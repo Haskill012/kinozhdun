@@ -61,11 +61,11 @@ def test_three_drafts_and_edit(monkeypatch):
     calls = []
     def fake(facts, key, **kwargs):
         calls.append(kwargs)
-        return {"beats": ["body"], "usage": {}}
+        return {"beats": [{"speech":"body"}], "usage": {}}
     monkeypatch.setattr(w, "write", fake)
     assert len(w.editorial({"title": "Кит"})[1]) == 4
     assert len({c["angle"] for c in calls[:3]}) == 3
-    assert calls[3]["draft"] == [["body"]] * 3
+    assert calls[3]["draft"] == [[{"speech":"body"}]] * 3
 
 
 def test_telegram_edition(monkeypatch, tmp_path):
@@ -80,7 +80,27 @@ def test_telegram_edition(monkeypatch, tmp_path):
     monkeypatch.setattr(d, "produce", render)
     assert d.direct({"overview":"Фильм", "title":"Кит"}, None, "generic", "tg")
     assert not videos["generic"][0] and videos["tg"][0]
-    assert calls.count("Завязка") == 1 and "Отслеживать" in calls[-1]
+    assert calls.count("Завязка") == 1 and "Следить за премьерой" in calls[-1]
+
+
+def test_rating_needs_votes_and_release():
+    from datetime import date
+    from bot.services.shorts_credits import rating_for, talent
+    today = date(2026,12,18)
+    info = dict(first_air_date="2026-12-19", vote_count=20, vote_average=7.6)
+    assert rating_for(info, today) is None
+    info["first_air_date"] = "2026-11-01"
+    assert rating_for(info, today) == 7.6
+    assert rating_for(dict(info, vote_count=0), today) is None
+    assert talent({"credits":{"crew":[{"name":"А", "job":"Producer"}]}})["directors"] == []
+
+
+def test_credits_require_attribution(monkeypatch):
+    def fake(*args, **kwargs):
+        return {"beats":[{"speech":"От создателей сериала"}], "usage":{}}
+    monkeypatch.setattr(w, "write", fake)
+    with pytest.raises(ValueError):
+        w.editorial({"title":"Кит"})
 
 
 def test_audio_and_voice(tmp_path):
