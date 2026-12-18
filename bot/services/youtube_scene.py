@@ -19,20 +19,28 @@ STT = "https://stt.api.cloud.yandex.net/stt/v3/"
 LICENSE = "Creative Commons Attribution license (reuse allowed)"
 
 # Keep both gates explicit. YouTube views and transient TMDB popularity are irrelevant.
-CLASSICS = (550, 155, 27205, 157336, 680, 13, 603, 98, 597, 278, 238, 807,
-            106646, 16869, 11324, 68718, 150540, 299536, 671, 120, 22, 497,
-            475557, 24428, 293660, 466272, 1726, 414906, 329865, 597208)
+CLASSICS = (522627, 107, 466272, 680, 16869, 68718, 273248, 550, 100, 1878,
+            156022, 245891, 615457, 637649, 4108, 8681, 75780, 866398, 27582, 22803,
+            51876, 453, 640, 10528, 75656, 1124, 1813, 489, 106646, 11324,
+            77338, 497, 13, 1402, 278, 28178, 594, 9475, 406997, 158,
+            157336, 27205, 49530, 603, 240832, 274870, 19995, 286217, 137113, 2048,
+            854, 310, 10201, 18785, 138832, 2109, 90, 2330, 771, 72105)
 STARS = set("""Brad Pitt|Edward Norton|Heath Ledger|Christian Bale|Leonardo DiCaprio|
 Matthew McConaughey|Anne Hathaway|Samuel L. Jackson|John Travolta|Tom Hanks|
 Keanu Reeves|Russell Crowe|Joaquin Phoenix|Kate Winslet|Morgan Freeman|Marlon Brando|
 Al Pacino|Robert De Niro|Matt Damon|Jamie Foxx|Robert Downey Jr.|Scarlett Johansson|
 Daniel Radcliffe|Emma Watson|Orlando Bloom|Johnny Depp|Ryan Reynolds|Chris Evans|
 Robert Pattinson|Tom Hardy|Will Smith|Tom Cruise|Denzel Washington|Nicole Kidman|
-Margot Robbie|Bruce Willis|Harrison Ford|Arnold Schwarzenegger|Jim Carrey""".replace("\n", "").split("|"))
+Margot Robbie|Bruce Willis|Harrison Ford|Arnold Schwarzenegger|Jim Carrey|
+Jason Statham|Jackie Chan|Eddie Murphy|Liam Neeson|Bob Odenkirk|Gerard Butler|
+Bradley Cooper|Hugh Jackman|Omar Sy|Richard Gere|Robin Williams|Julia Roberts|
+Jennifer Aniston|Jennifer Lawrence|Chris Pratt|Justin Timberlake|Zoe Saldaña|
+Macaulay Culkin|Mark Wahlberg|Til Schweiger|Samy Naceri|Benicio del Toro|
+Christoph Waltz|Woody Harrelson|Colin Farrell|Hugh Grant|Jude Law""".replace("\n", "").split("|"))
 
 
 def famous(movie):
-    if (movie.get("id") not in CLASSICS or movie.get("vote_count", 0) < 10000
+    if (movie.get("id") not in CLASSICS or movie.get("vote_count", 0) < 1000
             or movie.get("runtime", 0) < 75 or 16 in [g["id"] for g in movie["genres"]]):
         return None
     cast = [p["original_name"] for p in movie["credits"]["cast"][:6]
@@ -52,7 +60,9 @@ def matches(title, film):
                  r"реакци|кавер|ремейк|trailer|review|tribute|parody|edit\b|shorts", text):
         return False
     return (" " + normalize(film["title"]) + " " in text
-            and re.search(r"сцен|момент|отрывок|фрагмент|эпизод|из фильма", text))
+            and re.search(r"[а-я]", text)
+            and (len(normalize(film["title"])) >= 9 or
+                 re.search(r"сцен|момент|отрывок|фрагмент|эпизод|из фильма", text)))
 
 
 def candidates(search):
@@ -64,14 +74,15 @@ def candidates(search):
         film = famous(movie) if movie and movie.get("id") == ident else None
         if not film:
             continue
-        query = quote_plus(f'{film["title"]} момент из фильма на русском')
+        query = quote_plus(f'"{film["title"]}" сцена из фильма')
         try:
             items = search.extract_info("https://www.youtube.com/results?search_query="
                                         + query + "&sp=EgIwAQ%253D%253D", download=False)["entries"]
         except DownloadError:
             continue
         for item in sorted(items, key=lambda x: x.get("view_count") or 0, reverse=True):
-            if item.get("id") not in seen and matches(item.get("title") or "", film):
+            if (item.get("id") not in seen and 38 <= (item.get("duration") or 0) <= 300
+                    and matches(item.get("title") or "", film)):
                 seen.add(item["id"])
                 yield item, film
 
@@ -87,7 +98,6 @@ def eligible(meta):
 def movies(work):
     from .evening_trailer import encoder
     from yt_dlp import YoutubeDL
-    from yt_dlp.utils import DownloadError
     # yt-dlp discovers mergers by executable name. imageio ships a versioned binary.
     (work / "ffmpeg").symlink_to(encoder())
     options = dict(quiet=True, no_warnings=True, noprogress=True, socket_timeout=12, retries=1,
@@ -190,12 +200,14 @@ def choose(lines, duration, film):
 "hook":"Почему он отказался от денег?"}]}. first и last — номера строк включительно.
 В каждом варианте дополнительно укажи поля original (точное оригинальное название фильма),
 year (год премьеры), star (имя и фамилия актёра латиницей, чей персонаж говорит в данном
-отрезке), evidence (номер строки его реплики). Определи фильм и исполнителя по самому
-диалогу. При сомнениях, пересказе, пародии или отсутствии русского разговора верни пустой список."""
+отрезке), evidence (номер строки его реплики). Проверь гипотезу из film по содержанию
+диалога и известным тебе репликам героев. Не считай метаданные доказательством.
+При сомнениях, пересказе, пародии или отсутствии русского разговора верни пустой список."""
     body = dict(model="deepseek-flash", thinking={"type": "disabled"}, max_tokens=700,
                 response_format={"type": "json_object"}, messages=[
                     dict(role="system", content=prompt),
-                    dict(role="user", content=json.dumps(list(enumerate(lines)), ensure_ascii=False))])
+                    dict(role="user", content=json.dumps(dict(film=film, lines=list(enumerate(lines))),
+                                                        ensure_ascii=False))])
     raw = request("https://api.deepseek.com/chat/completions", "Bearer " + api_key(), body)
     scenes = json.loads(json.loads(raw)["choices"][0]["message"]["content"])["scenes"]
     for scene in scenes:

@@ -7,6 +7,9 @@ FILM = dict(title="Бойцовский клуб", original="Fight Club", year="
 
 
 def test_fame_requires_both_movie_and_cast():
+    assert len(set(scene.CLASSICS)) == len(scene.CLASSICS) == 60
+    assert {1813, 466272, 1878} <= set(scene.CLASSICS)
+    assert 9044 not in scene.CLASSICS
     movie = dict(id=550, title=FILM["title"], original_title=FILM["original"],
                  runtime=139, vote_count=32000, release_date="1999-10-15", genres=[],
                  credits=dict(cast=[dict(original_name="Brad Pitt", character="Tyler")]))
