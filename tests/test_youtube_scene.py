@@ -3,6 +3,21 @@ from unittest.mock import patch
 
 from bot.services import youtube_scene as scene
 
+FILM = dict(title="Бойцовский клуб", original="Fight Club", year="1999", stars=["Brad Pitt"])
+
+
+def test_fame_requires_both_movie_and_cast():
+    movie = dict(id=550, title=FILM["title"], original_title=FILM["original"],
+                 runtime=139, vote_count=32000, release_date="1999-10-15", genres=[],
+                 credits=dict(cast=[dict(original_name="Brad Pitt", character="Tyler")]))
+    assert scene.famous(movie)["stars"] == FILM["stars"]
+    for change in [dict(id=999999), dict(vote_count=400), dict(runtime=20),
+                   dict(credits=dict(cast=[dict(original_name="Unknown", character="X")]))]:
+        assert scene.famous(movie | change) is None
+    assert scene.matches("Сцена из фильма Бойцовский клуб", FILM)
+    for title in ("Автобус", "Бойцовский клуб — обзор сцен", "Сцена из фильма Ты брат мой"):
+        assert not scene.matches(title, FILM)
+
 
 def test_license_and_duration():
     meta = dict(id="a"*11, channel="Studio", license=scene.LICENSE, height=480,
@@ -25,14 +40,17 @@ def test_pause_and_escaping():
 @patch.object(scene, "request")
 def test_model_cannot_set_times_or_inject_styles(request, key):
     lines = [[i*4, i*4+3.9, "Это фраза из фильма"] for i in range(20)]
-    good = dict(first=2, last=12, hook="Что он скрывает?")
+    good = dict(first=2, last=12, hook="Что он скрывает?", star="Brad Pitt",
+                year=1999, original="Fight Club", evidence=3)
     def respond(options):
         message = dict(content=json.dumps(dict(scenes=options)))
         request.return_value = json.dumps(dict(choices=[dict(message=message)]))
-        return scene.choose(lines, 80)
+        return scene.choose(lines, 80, FILM)
+    assert respond([good | dict(star="Unknown"), good | dict(evidence=13),
+                    good | dict(year=2020), good | dict(original="Bus")]) is None
     assert respond([good | dict(last=20), good | dict(first=-1),
                     good | dict(hook=r"{\an7}текст"), good | dict(last=4)]) is None
-    assert respond([good]) == (7.9, 52, good["hook"])
+    assert respond([good]) == (7.9, 52, good["hook"], "Brad Pitt")
     lines[6:9] = []
     assert respond([good]) is None
 
