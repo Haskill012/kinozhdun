@@ -98,6 +98,7 @@ tense для паузы, urgent для действия, warm для пригл�
 Пример для фантастики: «Подпишись — подберём ещё фантастику на вечер». Не копируй пример.
 Для премьеры вместо подписки предложи добавить название в КиноЖдун ради напоминания.
 Предпоследняя реплика должна завершать историю и без финальной фразы, которую заменят в Telegram.
+Если есть feedback, исправь именно отмеченные места. Сохрани прочие удачные фразы дословно.
 Проверь замечания в feedback. Верни review, verified и ровно шесть исправленных beats."""
         facts["feedback"] = list(feedback)
     body = dict(model="deepseek-flash", thinking={"type": "disabled"},
@@ -141,8 +142,10 @@ def issues(beats, premiere):
     lines = [b["speech"].casefold().replace("ё", "е") for b in beats]
     if len(lines) != 6 or len(set(lines)) != len(lines):
         problems.append("Нужно шесть разных реплик")
-    if len(lines[0].split()) > 8 or len(lines[-1].split()) > 10:
-        problems.append("Сократи начало до восьми слов, финал до десяти")
+    if len(re.findall(r"\w+", lines[0])) > 10:
+        problems.append("Первая реплика слишком длинная. Замени её коротким вопросом из пяти слов")
+    if len(re.findall(r"\w+", lines[-1])) > 12:
+        problems.append("Последняя реплика слишком длинная. Сократи призыв до семи слов")
     if len({b.get("tone", "warm") for b in beats}) < 3:
         problems.append("Добавь контраст интонаций")
     if not premiere and not re.search(r"\bподпи(?:шись|шитесь|сывайся|сывайтесь)\b", lines[-1]):
@@ -188,7 +191,7 @@ def editorial(facts, key=None):
     usage = [item["usage"] for item in drafts]
     candidate = [item["beats"] for item in drafts]
     feedback = []
-    for attempt in range(4):
+    for attempt in range(7):
         try:
             result = write(facts, key, draft=candidate, polish=attempt > 0, feedback=feedback)
         except (ValueError, KeyError, TypeError) as error:
