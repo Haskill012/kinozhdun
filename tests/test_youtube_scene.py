@@ -24,7 +24,7 @@ def test_pause_and_escaping():
 @patch.object(scene, "api_key", return_value="test")
 @patch.object(scene, "request")
 def test_model_cannot_set_times_or_inject_styles(request, key):
-    lines = [[i*4, i*4+3.9, "фраза"] for i in range(20)]
+    lines = [[i*4, i*4+3.9, "Это фраза из фильма"] for i in range(20)]
     good = dict(first=2, last=12, hook="Что он скрывает?")
     def respond(options):
         message = dict(content=json.dumps(dict(scenes=options)))
@@ -33,4 +33,6 @@ def test_model_cannot_set_times_or_inject_styles(request, key):
     assert respond([good | dict(last=20), good | dict(first=-1),
                     good | dict(hook=r"{\an7}текст"), good | dict(last=4)]) is None
     assert respond([good]) == (7.9, 52, good["hook"])
+    lines[6:9] = []
+    assert respond([good]) is None
 
