@@ -12,7 +12,7 @@ def script():
     return [dict(speech=text, shot="face", tone=tone) for text, tone in zip([
         "Ты бы открыл дверь бункера?", "В «Фоллауте» Люси впервые выходит на поверхность.",
         "Она всю жизнь провела под землёй.", "А наверху теперь свои правила.",
-        "Сколько продержится её вежливость в Пустошах?",
+        "Как сохранить вежливость, когда вокруг Пустоши?",
         "Подпишись — подберём ещё фантастику на вечер."],
         ["curious", "quiet", "quiet", "tense", "curious", "warm"])]
 
@@ -91,6 +91,14 @@ def test_three_drafts_and_edit(monkeypatch):
     assert calls[4]["polish"] and "повтор" in str(calls[5]["feedback"])
 
 
+def test_climax_before_cta():
+    beats = script()
+    assert not w.issues(beats, False)
+    for bad in ["Что она выберет, когда привычный мир рушится?", "Ты готов?", "Всё меняется."]:
+        beats[-2]["speech"] = bad
+        assert w.issues(beats, False)
+
+
 def test_fallout_review():
     beats = script()
     beats[0]["speech"] = "Девушка покидает бункер спустя двести девятнадцать лет."
@@ -115,6 +123,14 @@ def test_denis_takes(monkeypatch):
     assert len(flat) < len(d.trim_edges(bytes(48000)+flat+bytes(48000))) < len(flat)+15000
     lively = tone(120)+tone(190)
     assert d.pitch_span(flat) < 1 and 7 < d.pitch_span(lively) < 9
+    assert d.question_distance(tone(200)+tone(105)) < d.question_distance(lively)
+    variants = []
+    def read(line, **kwargs):
+        variants.append(line)
+        return flat if "," in line else tone(200)+tone(105)
+    selected = d.perform("Что выберешь, если времени нет?", "denis", "curious", read)
+    assert any("—" in text for text in variants)
+    assert d.pitch_span(selected) > 7
     takes = iter([flat, lively])
     result = d.perform("Выйдешь наружу?", "denis", "curious", lambda *a, **kw: next(takes))
     assert d.pitch_span(result) > 6

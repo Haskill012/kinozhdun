@@ -19,8 +19,8 @@ def delivery(voice, tone):
     return voice, "livetts", roles[voice], 1
 
 
-def pitch_span(pcm):
-    """Robust voiced pitch range in semitones for Denis, mono 48 kHz PCM."""
+def pitch_track(pcm):
+    """Voiced frames as (relative time, Hz) for mono 48 kHz PCM."""
     import numpy as np
     samples = np.frombuffer(pcm, dtype="<i2").astype(float)
     samples = samples[:len(samples)//6*6].reshape(-1, 6).mean(axis=1)
@@ -36,7 +36,13 @@ def pitch_span(pcm):
         if len(peaks):
             lag = peaks[corr[peaks].argmax()]
             if corr[lag] > .45 * corr[0]:
-                pitches.append(8000 / lag)
+                pitches.append(((i + 160) / len(samples), 8000 / lag))
+    return pitches
+
+
+def pitch_span(pcm):
+    import numpy as np
+    pitches = [hz for _, hz in pitch_track(pcm)]
     if len(pitches) < 6:
         return 0.
     low, high = np.percentile(pitches, [12, 88])
@@ -51,6 +57,32 @@ def trim_edges(pcm):
     return pcm[max(0, int(active[0])-2400)*2:(int(active[-1])+4800)*2]
 
 
+def question_distance(pcm):
+    """Match early peaks and a quieter low tail, without forcing absolute pitch."""
+    import numpy as np
+    pcm = trim_edges(pcm)
+    track = pitch_track(pcm)
+    # Relative to the final register in the approved Fallout question.
+    if len(track) < 12:
+        return 100.
+    bins = [[hz for t, hz in track if a <= t < b]
+            for a, b in ((0, .21), (.21, .31), (.31, .46), (.46, .73), (.73, 1))]
+    if not bins[-1]:
+        return 100.
+    base = np.median(bins[-1])
+    error = 0.
+    for values, target, quantile in zip(bins, (13, 1, 10, 3), (80, 30, 80, 50)):
+        if not values:
+            error += 5
+            continue
+        actual = 12*np.log2(np.percentile(values, quantile)/base)
+        error += abs(actual-target)
+    x = np.frombuffer(pcm, dtype="<i2").astype(float)
+    half = len(x)//2
+    drop = 20*np.log10((1+x[:half].std())/(1+x[half:].std()))
+    return float((error + abs(drop-4)) / 5)
+
+
 def perform(line, voice, tone, synth):
     profile = delivery(voice, tone)
     first = synth(line, profile=profile)
@@ -59,18 +91,24 @@ def perform(line, voice, tone, synth):
     # LiveTTS has no speed hint. Keep the same voice and role across takes.
     best = first
     target = {"curious": 8, "urgent": 7, "warm": 6, "tense": 5, "quiet": 4}[tone]
-    distance = abs(pitch_span(first) - target)
-    for _ in range(2 if tone in ("curious", "urgent") else 1):
-        if distance < .6:
+    climax = tone == "curious" and "," in line and line.endswith("?")
+    score = question_distance if climax else lambda pcm: abs(pitch_span(pcm) - target)
+    distance = score(first)
+    variants = ([line.replace(",", " —", 1), line, line.replace(",", "…", 1)]
+                if climax else [line] * (2 if tone in ("curious", "urgent") else 1))
+    for variant in variants:
+        if distance < (1.5 if climax else .6):
             break
         try:
-            take = synth(line, profile=profile)
+            take = synth(variant, profile=profile)
         except (RuntimeError, ValueError, OSError):
             break
         if take == first:
+            if climax:
+                continue
             break
         if .8 * len(first) <= len(take) <= 1.2 * len(first):
-            delta = abs(pitch_span(take) - target)
+            delta = score(take)
             if delta < distance:
                 distance, best = delta, take
     tempo = {"quiet": .96, "tense": .93, "curious": 1.035, "urgent": 1.105, "warm": 1.02}[tone]
@@ -100,6 +138,9 @@ def direct(facts, source, target, telegram=None):
         voice = os.getenv("SHORTS_HOST", "denis")
         assets = dict(logo=logo, rating=rating)
         tones = {b["speech"]: b.get("tone", "warm") for b in beats}
+        tones[beats[-1]["speech"]] = "warm"
+        if "?" in beats[0]["speech"]:
+            tones[beats[0]["speech"]] = "curious"
 
         @lru_cache(maxsize=12)
         def speak(line):
@@ -252,6 +293,8 @@ def dub(beats, path, synth):
             offset += length
         pcm.extend(audio)
         gap_ms = {"tense": 440, "urgent": 90, "curious": 390, "quiet": 260}.get(beat.get("tone"), 170)
+        if beat.get("tone") == "curious" and "," in line and line.endswith("?"):
+            gap_ms = 490
         pcm.extend(bytes(gap_ms * 96))
     with wave.open(str(path), "wb") as out:
         out.setparams((1, 2, 48000, 0, "NONE", ""))
