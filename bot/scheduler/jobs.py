@@ -568,8 +568,8 @@ def setup_scheduler(
         replace_existing=True,
     )
 
-    # Контент-машина шортсов: 3 публикации в день (10:00, 14:30, 19:30 МСК)
-    shorts_slots = getattr(settings, "SHORTS_SCHEDULE_SLOTS", ((10, 0), (14, 30), (19, 30)))
+    # Три публикации в день (10:00, 14:30, 19:00 МСК).
+    shorts_slots = getattr(settings, "SHORTS_SCHEDULE_SLOTS", ((10, 0), (14, 30), (19, 0)))
     for idx, (sh_hour, sh_min) in enumerate(shorts_slots):
         scheduler.add_job(
             daily_shorts_job,

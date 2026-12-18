@@ -261,7 +261,7 @@ def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
                "[bed][key]sidechaincompress=threshold=0.025:ratio=10:attack=12:release=180[duck];"
                f"[duck][voice]amix=inputs=2:duration=first:normalize=0,afade=t=out:st={duration-.32}:d=0.32,"
                "loudnorm=I=-15:TP=-1.5:LRA=8[a];"
-               "[0:v]scale=1080:1920,setsar=1,fps=30,ass=sub.ass,tpad=stop_mode=clone:stop_duration=0.5")
+               "[0:v]scale=1080:1920,setsar=1,fps=30,ass=sub.ass:fontsdir=/app/bot/assets/fonts,tpad=stop_mode=clone:stop_duration=0.5")
         extra = []
         if guide:
             extra = ["-framerate", "30", "-i", str(frames.resolve()/"%03d.png")]

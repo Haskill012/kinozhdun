@@ -18,6 +18,7 @@ DEFAULT_KEY = Path.home() / ".ssh" / "kinojdun_codex_deploy"
 
 REMOTE = r'''
 import fcntl
+import os
 import json
 import subprocess
 import sys
@@ -45,14 +46,19 @@ with lock_path.open('a') as lock:
 
     old_sha = run(['git', 'rev-parse', 'HEAD']).stdout.strip()
     compose = ['docker', 'compose', '-f', 'docker-compose.yml', '-f', 'compose.regcloud.yml']
+    os.environ['SCENORA_QUEUE'] = str(root / 'output/.scenora/queue')
+    renderer = ['docker', 'compose', '-p', 'kinojdun-scenora', '-f', 'scenora/compose.worker.yml']
+    if not Path('/srv/apps/kinozhdun/.shorts-deepseek-key').is_file():
+        raise SystemExit('Missing shorts secret')
     try:
         run(['git', 'switch', '--detach', expected])
         run(compose + ['-p', 'kinozhdun-regcloud', 'build', 'kinozhdun-bot'])
+        run(renderer + ['up', '-d', '--no-deps', 'renderer'])
         run(compose + ['-p', 'kinozhdun-regcloud', 'up', '-d', '--no-deps', '--force-recreate', 'kinozhdun-bot'])
         run(compose + ['-p', 'kinozhdun-c909279', 'build', 'kinozhdun-site'])
         run(compose + ['-p', 'kinozhdun-c909279', 'up', '-d', '--no-deps', '--force-recreate', 'kinozhdun-site'])
         time.sleep(4)
-        for name in ('kinozhdun_bot', 'kinozhdun_site_live'):
+        for name in ('kinozhdun_bot', 'kinozhdun_site_live', 'kinojdun-scenora-renderer-1'):
             running = run(['docker', 'inspect', '-f', '{{.State.Running}}', name]).stdout.strip()
             if running != 'true':
                 raise RuntimeError(f'{name} is not running')
@@ -61,6 +67,7 @@ with lock_path.open('a') as lock:
                 raise RuntimeError(f'health returned {response.status}')
     except Exception:
         run(['git', 'switch', '--detach', old_sha], check=False)
+        run(renderer + ['up', '-d', '--no-deps', 'renderer'], check=False)
         run(compose + ['-p', 'kinozhdun-regcloud', 'up', '-d', '--no-deps', '--force-recreate', 'kinozhdun-bot'], check=False)
         run(compose + ['-p', 'kinozhdun-c909279', 'up', '-d', '--no-deps', '--force-recreate', 'kinozhdun-site'], check=False)
         raise

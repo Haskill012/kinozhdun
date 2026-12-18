@@ -58,12 +58,17 @@ services:
     environment:
       VK_ACCESS_TOKEN: ${VK_BOT_TOKEN:?VK bot token required}
       SHORTS_YOUTUBE_SOURCE: 100.109.169.46
+      SHORTS_DIRECTOR_ENABLED: "1"
+      SHORTS_HOST: denis
+      SCENORA_GUIDE_ENABLED: "1"
+      SHORTS_KEY_FILE: /run/secrets/shorts-deepseek
       INSTAGRAM_FEED_USE_TMDB_IMAGES: "true"
       INSTAGRAM_DM_ENABLED: "true"
       INSTAGRAM_DM_PAGE_ID: "1512272375300339"
       INSTAGRAM_DM_PAGE_TOKEN_FILE: /app/data/.instagram_dm_page_token
       SITE_BASE_URL: https://kinojdun.ru
     volumes:
+      - /srv/apps/kinozhdun/.shorts-deepseek-key:/run/secrets/shorts-deepseek:ro
       - /srv/apps/kinozhdun/data:/app/data
       - /srv/apps/kinozhdun-dzen-uploader/data:/app/dzen-data:ro
     depends_on:

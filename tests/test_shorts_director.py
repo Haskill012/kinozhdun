@@ -20,8 +20,18 @@ def test_limits(monkeypatch, tmp_path):
 
 
 def test_no_key(monkeypatch):
+    monkeypatch.delenv("SHORTS_KEY_FILE", raising=False)
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     assert not d.direct({}, None, None)
+
+
+def test_secret_file(tmp_path, monkeypatch):
+    secret = tmp_path / "key"
+    monkeypatch.setenv("SHORTS_DIRECTOR_ENABLED", "1")
+    monkeypatch.setenv("SHORTS_KEY_FILE", str(secret))
+    assert not w.enabled()
+    secret.write_text("dummy\n")
+    assert w.enabled() and w.api_key() == "dummy"
 
 
 def test_slots_and_source(monkeypatch):

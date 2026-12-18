@@ -3,7 +3,7 @@
 import argparse
 import asyncio
 from collections import Counter
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from itertools import islice
 from hashlib import sha256
 from html import escape
@@ -114,7 +114,7 @@ def prepared_candidate(kind, tmdb_id, path):
     return item, video.from_tmdb(item), None, path
 
 
-async def publish_evening_short(publisher, prepared=None):
+async def publish_evening_short(publisher, prepared=None, *, reserved=None, manual=False):
     settings = publisher.settings
     if not (settings.CHANNEL_POSTING_ENABLED and settings.CHANNEL_AUTO_PUBLISH
             and settings.TELEGRAM_CHANNEL_ID and settings.SHORTS_AUTO_PUBLISH and settings.SHORTS_ENABLED):
@@ -132,8 +132,20 @@ async def publish_evening_short(publisher, prepared=None):
                     ChannelPost.published_at >= date.today() - timedelta(days=7),
                     ChannelPost.post_type.in_((EVENING, "premiere"))))
                 recent = {franchise(title) for title in titles if title}
-        result = (await asyncio.to_thread(prepared_candidate, *prepared) if prepared else
-                  await asyncio.to_thread(render_candidate, work, seen, prefer, recent))
+        if reserved:
+            data = json.loads((reserved / ("ready.json" if manual else "approved.json")).read_text())
+            if data["type"] != "evening":
+                raise ValueError("Unexpected slot type")
+            for name in (["video.mp4", "telegram.mp4"] if data["telegram"] else ["video.mp4"]):
+                if not await asyncio.to_thread(ShortsPublisher.validate_short, reserved / name):
+                    raise ValueError("Invalid reserved export")
+            item = data["item"]
+            if item["id"] in seen[item["media_type"]]:
+                return None
+            result = item, data["card"], None, reserved / "video.mp4"
+        else:
+            result = (await asyncio.to_thread(prepared_candidate, *prepared) if prepared else
+                      await asyncio.to_thread(render_candidate, work, seen, prefer, recent))
         if result is None:
             return None
         item, card, trailer_url, path = result
@@ -167,7 +179,7 @@ async def publish_evening_short(publisher, prepared=None):
                 logger.info("Рекомендация %s/%s зарегистрирована другим запуском.", kind, tmdb_id)
                 return None
         logger.info("Выпуск «%s» #%s: %s", rubric, post.id, title)
-        variant = work / f"telegram-{tmdb_id}.mp4"
+        variant = reserved / "telegram.mp4" if reserved and data["telegram"] else work / f"telegram-{tmdb_id}.mp4"
         if variant.is_file():
             await publisher.publish_post_by_id(post.id, prepared_video=path, prepared_telegram=variant)
         else:
@@ -189,7 +201,11 @@ async def publish_one(args):
                        default=DefaultBotProperties(parse_mode=ParseMode.HTML)) as bot:
             publisher = ChannelPublisher(get_session_factory(engine), settings, bot)
             prepared = (args.kind, args.tmdb_id, args.video) if args.video else None
-            post = await publish_evening_short(publisher, prepared)
+            if args.ready_slot:
+                slot = Path("/app/output/.shorts-slots") / args.ready_slot
+                post = await publish_evening_short(publisher, reserved=slot, manual=True)
+            else:
+                post = await publish_evening_short(publisher, prepared)
             if not post:
                 raise SystemExit("Новая рекомендация не опубликована.")
             print(f"#{post.id} {post.title}: {post.status}, Telegram {post.telegram_message_id}")
@@ -202,7 +218,11 @@ if __name__ == "__main__":
     parser.add_argument("--kind", choices=("tv", "movie"))
     parser.add_argument("--tmdb-id", type=int)
     parser.add_argument("--video", type=Path)
+    parser.add_argument("--ready-slot", type=lambda value: datetime.strptime(
+        value, "%Y%m%d-%H%M").strftime("%Y%m%d-%H%M"))
     args = parser.parse_args()
+    if args.ready_slot and any((args.kind, args.tmdb_id, args.video)):
+        parser.error("Specify only the ready slot")
     if any((args.kind, args.tmdb_id, args.video)) and not all((args.kind, args.tmdb_id, args.video)):
         parser.error("--kind, --tmdb-id and --video must be given together")
     logging.basicConfig(level=logging.INFO)
