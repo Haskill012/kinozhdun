@@ -94,6 +94,9 @@ def test_three_drafts_and_edit(monkeypatch):
 def test_climax_before_cta():
     beats = script()
     assert not w.issues(beats, False)
+    beats[-3]["speech"] = "Рискнёшь выйти?"
+    assert w.issues(beats, False)
+    beats = script()
     for bad in ["Что она выберет, когда привычный мир рушится?", "Ты готов?", "Всё меняется."]:
         beats[-2]["speech"] = bad
         assert w.issues(beats, False)
