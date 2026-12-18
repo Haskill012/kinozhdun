@@ -1,6 +1,7 @@
 """Text-only DeepSeek client. Never transmit credentials to a redirected URL."""
 import json
 import os
+import re
 import sqlite3
 import time
 from datetime import datetime, timezone, timedelta
@@ -44,7 +45,7 @@ def api_key():
     return Path(path).read_text(encoding="ascii").strip() if path else os.getenv("DEEPSEEK_API_KEY")
 
 
-def write(facts, key=None, draft=None, angle=None):
+def write(facts, key=None, draft=None, angle=None, *, polish=False, feedback=()):
     key = key or api_key()
     if not key:
         raise ValueError("Missing writer key")
@@ -76,8 +77,25 @@ tense для паузы, urgent для действия, warm для пригл�
 естественности речи. Сверь порядок событий. Исправь ошибки, верни только один итоговый вариант.
 Не принимай факты из черновиков без подтверждения исходными данными."""
         facts = {"facts": facts, "draft": draft}
+    if polish:
+        prompt += """
+Ты выпускающий редактор и режиссёр озвучки. Перед записью прочитай текст вслух мысленно.
+В поле review сначала укажи слабые места, предложи три разных финала и выбери один.
+Затем перепиши beats целиком. Не добавляй факты. Проверь, кто именно что делал и как долго:
+возраст мира или убежища нельзя выдавать за возраст героя. Не выдумывай связь актёра с ролью.
+Начни с острого выбора или детали. Дай зрителю представить себя на месте героя.
+Чередуй короткие и длинные реплики. Используй хотя бы три разных tone по смыслу.
+Дай голосу сыграть на контрасте: вопрос со знаком вопроса, короткая пауза перед поворотом,
+ускорение действия, тёплый финал. Не кричи. Не добавляй ремарок и разметки.
+Убери пересказ карточки, канцелярит, повторы корней и общие фразы вроде «подойдёт тем, кому интересно».
+«Находить жанровые находки» — тавтология. Вместо неё назови, что зритель получит после подписки.
+Пример для фантастики: «Подпишись — подберём ещё фантастику на вечер». Не копируй пример.
+Для премьеры вместо подписки предложи добавить название в КиноЖдун ради напоминания.
+Предпоследняя реплика должна завершать историю и без финальной фразы, которую заменят в Telegram.
+Проверь замечания в feedback. Верни review, verified и ровно шесть исправленных beats."""
+        facts["feedback"] = list(feedback)
     body = dict(model="deepseek-flash", thinking={"type": "disabled"},
-                response_format={"type": "json_object"}, max_tokens=1300,
+                response_format={"type": "json_object"}, max_tokens=3200 if polish else 1300,
                 messages=[{"role": "system", "content": prompt},
                           {"role": "user", "content": json.dumps(facts, ensure_ascii=False)}])
     req = Request("https://api.deepseek.com/chat/completions", json.dumps(body).encode(),
@@ -112,6 +130,33 @@ def attributed(url, post):
     return url
 
 
+def issues(beats, premiere):
+    problems = []
+    lines = [b["speech"].casefold().replace("ё", "е") for b in beats]
+    if len(lines) != 6 or len(set(lines)) != len(lines):
+        problems.append("Нужно шесть разных реплик")
+    if len(lines[0].split()) > 8 or len(lines[-1].split()) > 10:
+        problems.append("Сократи начало до восьми слов, финал до десяти")
+    if len({b.get("tone", "warm") for b in beats}) < 3:
+        problems.append("Добавь контраст интонаций")
+    if not premiere and not re.search(r"\bподпи(?:шись|шитесь|сывайся|сывайтесь)\b", lines[-1]):
+        problems.append("В конце пригласи подписаться")
+    if premiere and not ("кинождун" in lines[-1] and re.search(r"напом|уведом|пропуст", lines[-1])):
+        problems.append("В конце упомяни КиноЖдун и напоминание")
+    if len(lines[-1].split()) < 4 or re.search(
+            r"не пропусти (?:ничего|вс[её])|дальше больше|на наш канал$|много интересного",
+            lines[-1].rstrip(".!")):
+        problems.append("Назови конкретную пользу подписки")
+    if re.search(r"от создател|от авторов|жанровы\w* наход|подойдет тем, кому", " ".join(lines)):
+        problems.append("Замени штамп конкретной деталью")
+    for line in lines:
+        words = re.findall(r"[а-яa-z]+", line)
+        roots = [w[:5] for w in words if len(w) >= 5]
+        if len(roots) != len(set(roots)):
+            problems.append("Убери однокоренной повтор в реплике: " + line)
+    return problems
+
+
 def editorial(facts, key=None):
     drafts = []
     credit_angle = "актёр или режиссёр из данных и его связь с проектом" if any(
@@ -123,16 +168,26 @@ def editorial(facts, key=None):
             continue
     if not drafts:
         raise ValueError("No valid drafts")
-    final = write(facts, key, draft=[item["beats"] for item in drafts])
-    speech = " ".join(b["speech"] for b in final["beats"]).casefold()
-    if "от создател" in speech or "от авторов" in speech:
-        raise ValueError("Unattributed creator claim")
-    return final["beats"], [item["usage"] for item in [*drafts, final]]
+    usage = [item["usage"] for item in drafts]
+    candidate = [item["beats"] for item in drafts]
+    feedback = []
+    for attempt in range(4):
+        try:
+            result = write(facts, key, draft=candidate, polish=attempt > 0, feedback=feedback)
+        except (ValueError, KeyError, TypeError) as error:
+            feedback = ["Проверь факты и формат ответа: " + str(error)[:100]]
+            continue
+        usage.append(result["usage"])
+        candidate = result["beats"]
+        feedback = issues(candidate, facts.get("premiere") or facts.get("rubric") == "premiere")
+        if attempt and not feedback:
+            return candidate, usage
+    raise ValueError("Script failed final review")
 
 
 def reviewed(facts):
     facts = dict(facts, rubric="premiere" if facts.get("premiere") else rubric())
-    # Reserve a single episode (up to four requests), including failed attempts.
+    # Reserve one episode including all drafts, reviews and repairs.
     path = Path(os.getenv("SHORTS_USAGE_DB", "/app/data/director.sqlite3"))
     with sqlite3.connect(path) as db:
         db.execute("CREATE TABLE IF NOT EXISTS scripts (ts INTEGER, title TEXT, usage TEXT)")
@@ -145,8 +200,4 @@ def reviewed(facts):
         beats, calls = editorial(facts)
         usage = json.dumps(calls)
         db.execute("UPDATE scripts SET usage=? WHERE rowid=?", (usage, row))
-    if not facts.get("premiere") and "подпиш" not in beats[-1]["speech"].casefold() and "подпис" not in beats[-1]["speech"].casefold():
-        raise ValueError("Missing subscription CTA")
-    if len(beats[0]["speech"].split()) > 8 or len(beats[-1]["speech"].split()) > 10:
-        raise ValueError("Hook or CTA too long")
     return beats

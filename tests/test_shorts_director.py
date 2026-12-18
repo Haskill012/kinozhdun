@@ -8,11 +8,19 @@ def test_cost():
     assert w.price(dict(prompt_tokens=300, completion_tokens=100), False) == pytest.approx(.000105)
 
 
+def script():
+    return [dict(speech=text, shot="face", tone=tone) for text, tone in zip([
+        "Ты бы открыл дверь бункера?", "В «Фоллауте» Люси впервые выходит на поверхность.",
+        "Она всю жизнь провела под землёй.", "А наверху теперь свои правила.",
+        "Сколько продержится её вежливость в Пустошах?",
+        "Подпишись — подберём ещё фантастику на вечер."],
+        ["curious", "quiet", "quiet", "tense", "curious", "warm"])]
+
+
 def test_limits(monkeypatch, tmp_path):
     monkeypatch.setenv("SHORTS_USAGE_DB", str(tmp_path / "ledger.db"))
     monkeypatch.setenv("SHORTS_MONTHLY_ATTEMPTS", "1")
-    beats = [{"speech":"вот и новый фильм на вечер", "shot":"face"}]*5 + [
-        {"speech":"Подпишись ради новых фильмов на вечер", "shot":"face"}]
+    beats = script()
     monkeypatch.setattr(w, "write", lambda *a, **kw: dict(beats=beats, usage={}))
     assert w.reviewed(dict(title="Тест")) == beats
     with pytest.raises(ValueError):
@@ -71,11 +79,40 @@ def test_three_drafts_and_edit(monkeypatch):
     calls = []
     def fake(facts, key, **kwargs):
         calls.append(kwargs)
-        return {"beats": [{"speech":"body"}], "usage": {}}
+        beats = script()
+        if len(calls) == 5:
+            beats[-1]["speech"] = "Подпишись, чтобы находить жанровые находки."
+        return {"beats": beats, "usage": {}}
     monkeypatch.setattr(w, "write", fake)
-    assert len(w.editorial({"title": "Кит"})[1]) == 4
+    beats, usage = w.editorial({"title": "Фоллаут"})
+    assert len(usage) == 6 and beats == script()
     assert len({c["angle"] for c in calls[:3]}) == 3
-    assert calls[3]["draft"] == [[{"speech":"body"}]] * 3
+    assert calls[3]["draft"] == [script()] * 3
+    assert calls[4]["polish"] and "повтор" in str(calls[5]["feedback"])
+
+
+def test_cta_and_contrast():
+    beats = script()
+    assert w.issues(beats, True)
+    beats[-1]["speech"] = "Добавь в КиноЖдун — напомним о премьере."
+    assert not w.issues(beats, True)
+    assert w.issues(beats, False)
+    assert w.issues([dict(b, tone="warm") for b in beats], True)
+
+
+def test_denis_takes(monkeypatch):
+    import numpy as np
+    def tone(freq):
+        return (8000*np.sin(np.arange(24000)*freq*2*np.pi/48000)).astype("<i2").tobytes()
+    flat = tone(120)*2
+    lively = tone(120)+tone(190)
+    assert d.pitch_span(flat) < 1 and 7 < d.pitch_span(lively) < 9
+    takes = iter([flat, lively])
+    result = d.perform("Выйдешь наружу?", "denis", "curious", lambda *a, **kw: next(takes))
+    assert d.pitch_span(result) > 6
+    def same(*a, **kw):
+        return flat
+    assert len(d.perform("Беги!", "denis", "urgent", same)) < len(d.perform("Тише.", "denis", "quiet", same))
 
 
 def test_telegram_edition(monkeypatch, tmp_path):

@@ -19,6 +19,59 @@ def delivery(voice, tone):
     return voice, "livetts", roles[voice], 1
 
 
+def pitch_span(pcm):
+    """Robust voiced pitch range in semitones for Denis, mono 48 kHz PCM."""
+    import numpy as np
+    samples = np.frombuffer(pcm, dtype="<i2").astype(float)
+    samples = samples[:len(samples)//6*6].reshape(-1, 6).mean(axis=1)
+    pitches = []
+    for i in range(0, len(samples)-320, 160):
+        frame = samples[i:i+320]
+        frame = frame - frame.mean()
+        corr = np.correlate(frame, frame, mode="full")[319:]
+        if corr[0] < 320 * 120**2:
+            continue
+        peaks = np.flatnonzero((corr[30:107] > corr[29:106]) &
+                               (corr[30:107] >= corr[31:108])) + 30
+        if len(peaks):
+            lag = peaks[corr[peaks].argmax()]
+            if corr[lag] > .45 * corr[0]:
+                pitches.append(8000 / lag)
+    if len(pitches) < 6:
+        return 0.
+    low, high = np.percentile(pitches, [12, 88])
+    return float(12 * np.log2(high / low))
+
+
+def perform(line, voice, tone, synth):
+    profile = delivery(voice, tone)
+    first = synth(line, profile=profile)
+    if voice != "denis" or len(first) < 4800:
+        return first
+    # LiveTTS has no speed hint. Keep the same voice and role across takes.
+    best = first
+    target = {"curious": 8, "urgent": 7, "warm": 6, "tense": 5, "quiet": 4}[tone]
+    distance = abs(pitch_span(first) - target)
+    for _ in range(2 if tone in ("curious", "urgent") else 1):
+        if distance < .6:
+            break
+        try:
+            take = synth(line, profile=profile)
+        except (RuntimeError, ValueError, OSError):
+            break
+        if take == first:
+            break
+        if .8 * len(first) <= len(take) <= 1.2 * len(first):
+            delta = abs(pitch_span(take) - target)
+            if delta < distance:
+                distance, best = delta, take
+    tempo = {"quiet": .96, "tense": .93, "curious": 1.035, "urgent": 1.105, "warm": 1.02}[tone]
+    raw = ["-f", "s16le", "-ar", "48000", "-ac", "1"]
+    return subprocess.run([encoder(), "-loglevel", "error", *raw, "-i", "pipe:0",
+                           "-af", f"atempo={tempo}", *raw, "pipe:1"],
+                          input=best, stdout=subprocess.PIPE, check=True, timeout=15).stdout
+
+
 def direct(facts, source, target, telegram=None):
     from .shorts_writer import enabled, reviewed
     from .evening_trailer import speech_kit
@@ -39,7 +92,7 @@ def direct(facts, source, target, telegram=None):
 
         @lru_cache(maxsize=12)
         def speak(line):
-            return speech_kit(line, profile=delivery(voice, tones.get(line, "warm")))
+            return perform(line, voice, tones.get(line, "warm"), speech_kit)
 
         produce(source, facts["title"], beats, target, synth=speak, **assets)
         if telegram:
@@ -187,7 +240,7 @@ def dub(beats, path, synth):
             words.append((offset, length, token))
             offset += length
         pcm.extend(audio)
-        gap_ms = {"tense": 360, "urgent": 120, "curious": 320, "quiet": 240}.get(beat.get("tone"), 180)
+        gap_ms = {"tense": 440, "urgent": 90, "curious": 390, "quiet": 260}.get(beat.get("tone"), 170)
         pcm.extend(bytes(gap_ms * 96))
     with wave.open(str(path), "wb") as out:
         out.setparams((1, 2, 48000, 0, "NONE", ""))
