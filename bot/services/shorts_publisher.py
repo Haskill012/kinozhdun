@@ -4,6 +4,7 @@
 """
 
 import os
+from bot.services.shorts_writer import attributed
 import re
 import sys
 import json
@@ -802,7 +803,11 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
 
         staged_path = work_dir / "export.partial.mp4"
         logger.info("Полноэкранный монтаж премьерного шортса #%s.", post.id)
-        await asyncio.to_thread(render, card_from_post(post), trailer_raw, staged_path, None)
+        from .shorts_director import direct
+        from .premiere_trailer import post_payload
+        facts = dict(title=post.title, overview=post_payload(post).get("overview"), premiere=True)
+        if not await asyncio.to_thread(direct, facts, trailer_raw, staged_path):
+            await asyncio.to_thread(render, card_from_post(post), trailer_raw, staged_path, None)
         if not await asyncio.to_thread(self.validate_short, staged_path):
             logger.error("Экспорт шортса #%s не прошёл проверку", post.id)
             return None
@@ -1110,7 +1115,7 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
                 if post.media_type and post.tmdb_id else f"{site_url}/?from=max"
             )
             attachments.append({"type": "inline_keyboard", "payload": {"buttons": [
-                [{"type": "link", "text": "🍿 Смотреть на сайте", "url": card_url}],
+                [{"type": "link", "text": "🍿 Смотреть на сайте", "url": attributed(card_url, post)}],
                 [{"type": "link", "text": "🔔 Личные напоминания", "url": bot_url}],
             ]}})
 
@@ -1151,7 +1156,7 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
             f"https://kinojdun.ru/title/{post.media_type}/{post.tmdb_id}?from=vk-story"
             if post.media_type and post.tmdb_id else "https://kinojdun.ru/?from=vk-story"
         )
-        story_id = await self.publish_to_vk_stories(video_path, link_url=story_url)
+        story_id = await self.publish_to_vk_stories(video_path, link_url=attributed(story_url, post))
         results["vk_story_id"] = story_id
 
         # 2. VK Wall

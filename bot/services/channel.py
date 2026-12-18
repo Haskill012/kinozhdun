@@ -1219,6 +1219,7 @@ class ChannelPublisher:
                                     cand["network"] = details.get("network")
                                 meta = audience_metadata(m_type, details)
                                 reason = exclusion_reason({
+                                    "popularity": cand.get("popularity", 0),
                                     **details,
                                     **meta,
                                     "media_type": m_type,
@@ -1263,6 +1264,9 @@ class ChannelPublisher:
                     break
                 logger.info("Шортс #%s уже существует (статус: %s).", existing_post.id, existing_post.status)
                 if existing_post.status == "generation_failed" and self.settings.CHANNEL_AUTO_PUBLISH:
+                    from .shorts_writer import enabled
+                    if enabled() and not force_item:
+                        continue
                     await repo.update_channel_post_status(existing_post.id, "pending")
                     await session.commit()
                     if await self.publish_post_by_id(existing_post.id):
@@ -1333,6 +1337,14 @@ class ChannelPublisher:
             if self.settings.CHANNEL_AUTO_PUBLISH and self.settings.TELEGRAM_CHANNEL_ID and self.settings.CHANNEL_POSTING_ENABLED:
                 await self.publish_post_by_id(post.id)
                 await session.refresh(post)
+                if post.status == "generation_failed" and not force_item:
+                    from .shorts_writer import enabled
+                    if enabled():
+                        for alternative in candidates[candidates.index(chosen)+1:][:2]:
+                            other = await self.create_daily_premiere_short(target_date, force, alternative)
+                            if other and other.status != "generation_failed":
+                                return other
+                        return None
             elif not self.settings.CHANNEL_AUTO_PUBLISH:
                 await self.notify_admins_pending(post)
 

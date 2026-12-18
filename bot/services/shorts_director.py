@@ -1,0 +1,221 @@
+"""Opt-in editorial shorts."""
+import asyncio
+import logging
+import wave
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+
+from .evening_trailer import encoder, frame_faces
+
+
+def direct(facts, source, target):
+    from .shorts_writer import enabled, reviewed
+    from .evening_trailer import narrate
+    if not enabled() or not facts.get("overview"):
+        return False
+    try:
+        beats = reviewed(facts)
+        produce(source, facts["title"], beats, target, synth=narrate)
+        return True
+    except Exception as error:
+        logging.getLogger(__name__).warning("Director fallback: %s", type(error).__name__)
+        return False
+
+
+def ff(*args):
+    return subprocess.run([encoder(), "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                           *map(str, args)], check=True, timeout=240, stdout=subprocess.PIPE).stdout
+
+
+async def speech(text, path, rate):
+    import edge_tts
+    voice = edge_tts.Communicate(text, "ru-RU-DmitryNeural", rate=rate, boundary="WordBoundary")
+    words = []
+    with path.open("wb") as stream:
+        async for event in voice.stream():
+            if event["type"] == "audio":
+                stream.write(event["data"])
+            elif event["type"] == "WordBoundary":
+                words.append((event["offset"] / 1e7, event["duration"] / 1e7, event["text"]))
+    if not words:
+        raise ValueError("Missing speech timing")
+    return words
+
+
+def analyze(source):
+    import cv2
+    import numpy as np
+    raw = ff("-threads", 2, "-i", source, "-t", 210, "-vf", "fps=5,scale=160:90,format=gray",
+             "-an", "-f", "rawvideo", "-")
+    frames = np.frombuffer(raw, np.uint8).reshape(-1, 90, 160)[:, 14:76]
+    light = frames.mean((1, 2))
+    detail = frames.std((1, 2))
+    movement = np.abs(np.diff(frames.astype(np.int16), axis=0)).mean((1, 2))
+    # Score whole continuous intervals, not just their first frame.
+    shots = []
+    for i in range(6, int(len(frames) * .87)):
+        for length in (14, 11, 9, 7, 5):
+            end = i + length
+            motion = movement[i:end]
+            if (end >= len(frames) or min(light[i:end]) < 10 or min(detail[i:end]) < 9
+                    or max(motion) > 55 or motion.mean() < .7):
+                continue
+            edges = cv2.Canny(frames[i + length // 2], 70, 140)
+            # Penalize title slates and prefer central detail within a portrait crop.
+            if edges.mean() > 48:
+                continue
+            shots.append((i / 5, length / 5, float(motion.mean()), float(light[i:end].mean()),
+                          float(edges[:, 59:101].mean())))
+            break
+    return shots
+
+
+def plan(shots, beats, ends):
+    parts = []
+    cursor = 0
+    for beat, end in zip(beats, ends, strict=True):
+        kind = beat["shot"]
+        target = {"action": 1.25, "wide": 2.3, "dark": 2, "face": 2.1}[kind]
+        while end - cursor > .01:
+            remain = end - cursor
+            length = remain / max(1, round(remain / target))
+            def score(s):
+                start, _, motion, light, edges = s
+                match = {"action": motion, "wide": light / 10, "dark": -light / 9,
+                         "face": min(edges, 24) - motion / 3}[kind]
+                return match + min(edges, 15) * .45 - abs(start / shots[-1][0] - cursor / ends[-1]) * 12
+            choices = [s for s in shots if all(s[0] >= a + d or s[0] + s[1] <= a
+                                               for a, d in parts)]
+            while length > .65 and not any(s[1] >= length for s in choices):
+                length *= .75
+            if not choices:
+                raise ValueError("No unused shots")
+            start, *_ = max((s for s in choices if s[1] >= length), key=score)
+            parts.append((start, length))
+            cursor += length
+    return parts
+
+
+def stamp(t):
+    n = round(t * 100)
+    return f"0:{n//6000:02}:{n//100%60:02}.{n%100:02}"
+
+
+def captions(title, words, duration):
+    header = """[Script Info]
+PlayResX: 1080
+PlayResY: 1920
+WrapStyle: 0
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Main,Arial,78,&H00FFFFFF,&H00FFFFFF,&H0015100C,&H80000000,-1,0,0,0,100,100,0,0,1,5,2,2,78,153,480,1
+Style: Brand,Arial,43,&H0058FAD4,&H00FFFFFF,&H0015100C,&H80000000,-1,0,0,0,100,100,0,0,1,2,1,7,64,120,155,1
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+    def line(a, b, style, text):
+        return f"Dialogue: 0,{stamp(a)},{stamp(b)},{style},,0,0,0,,{text}\n"
+    title = title.translate(str.maketrans("", "", "{}\\\r\n"))
+    header += line(0, duration, "Brand", "КиноЖдун")
+    header += line(3, duration, "Brand", r"{\pos(64,218)\fs48\c&HFFFFFF&}" + title)
+    group = []
+    for i, (start, length, word) in enumerate(words):
+        group.append((start, word))
+        last = i == len(words) - 1
+        if not last and not word.endswith((".", "!", "?")) and len(group) < 4 and words[i+1][0] - start - length < .15 and (
+                sum(len(w) for _, w in group) + len(words[i+1][2]) <= 24):
+            continue
+        stop = duration if last else min(words[i+1][0], start + length + .28)
+        for j, (a, _) in enumerate(group):
+            b = group[j+1][0] if j+1 < len(group) else stop
+            phrase = " ".join(r"{\c&H58FAD4&}" + w + r"{\r}" if k == j else w
+                              for k, (_, w) in enumerate(group))
+            header += line(a, b, "Main", phrase)
+        group = []
+    return header
+
+
+def dub(beats, path, synth):
+    words, pcm = [], bytearray()
+    for beat in beats:
+        line = beat["speech"]
+        audio = synth(line)
+        if len(audio) < 4800:
+            raise ValueError("Empty speech")
+        tokens = line.split()
+        units = sum(len(t) + 2 for t in tokens)
+        sec = len(audio) / 96000 / units
+        offset = len(pcm) / 96000
+        for token in tokens:
+            length = (len(token) + 2) * sec
+            words.append((offset, length, token))
+            offset += length
+        pcm.extend(audio)
+        pcm.extend(bytes(17280))
+    with wave.open(str(path), "wb") as out:
+        out.setparams((1, 2, 48000, 0, "NONE", ""))
+        out.writeframes(pcm)
+    return words
+
+
+def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=()):
+    source, target = source.resolve(), target.resolve()
+    with TemporaryDirectory(dir=target.parent) as directory:
+        work = Path(directory)
+        voice = work / "voice.mp3"
+        text = " ".join(b["speech"] for b in beats)
+        if synth:
+            voice = work / "voice.wav"
+            words = dub(beats, voice, synth)
+        else:
+            words = asyncio.run(speech(text, voice, rate))
+        duration = words[-1][0] + words[-1][1] + .45
+        if not 12 < duration < 38:
+            raise ValueError(f"Speech duration {duration}")
+        ends = []
+        count = 0
+        for beat in beats[:-1]:
+            count += len(beat["speech"].split())
+            ends.append(words[min(len(words)-1, round(count * len(words)/len(text.split())))][0])
+        shots = [s for s in analyze(source)
+                 if all(s[0] >= b or s[0] + s[1] <= a for a, b in exclude)]
+        try:
+            parts = plan(shots, beats, ends + [duration])
+        except ValueError:
+            # Short trailer: pack consecutive safe intervals without gaps from greedy picks.
+            parts = []
+            remaining = duration
+            for start, length, *_ in shots:
+                if parts and start < sum(parts[-1]) - .001:
+                    continue
+                take = min(length, remaining)
+                parts.append((start, take))
+                remaining -= take
+                if remaining <= .001:
+                    break
+            if remaining > .001:
+                raise
+        centers = frame_faces(source, [a for a, _ in parts])
+        (work / "sub.ass").write_text(captions(title, words, duration), encoding="utf8")
+        playlist = []
+        for i, ((start, length), center) in enumerate(zip(parts, centers, strict=True)):
+            name = f"{i}.mp4"
+            crop = f"crop=trunc(ih*9/32)*2:ih:(iw-ow)*{center or .5}:0,fps=30,setsar=1"
+            ff("-ss", start, "-threads", 2, "-i", source, "-t", length, "-vf", crop,
+               "-af", f"afade=d=.05,afade=t=out:st={max(0,length-.10)}:d=.09".replace("=.", "=0."),
+               "-c:v", "libx264", "-crf", 15, "-preset", "veryfast", "-threads", 2,
+               "-c:a", "aac", "-ar", 48000, work / name)
+            playlist.append(f"file '{name}'\nduration {length}")
+        (work / "list.txt").write_text("\n".join(playlist), encoding="ascii")
+        mix = ("[1:a]loudnorm=I=-16:TP=-2:LRA=7,apad,asplit=2[v][k];"
+               "[0:a]volume=0.055[bg];[bg][k]sidechaincompress=threshold=0.02:ratio=8:attack=10:release=400[d];"
+               f"[d][v]amix=inputs=2:normalize=0,afade=t=out:st={duration-.32}:d=0.3[a]")
+        subprocess.run([encoder(), "-nostdin", "-loglevel", "error", "-f", "concat", "-safe", "0",
+                        "-i", "list.txt", "-i", voice.name, "-filter_complex", mix, "-map", "0:v",
+                        "-map", "[a]", "-vf", "scale=1080:1920,setsar=1,fps=30,ass=sub.ass,tpad=stop_mode=clone:stop_duration=0.5",
+                        "-t", str(duration), "-c:v", "libx264", "-preset", "veryfast", "-crf", "19",
+                        "-threads", "4", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000",
+                        "-movflags", "+faststart", "final.mp4"], cwd=work, check=True, timeout=240)
+        ff("-xerror", "-i", work / "final.mp4", "-f", "null", "-")
+        (work / "final.mp4").replace(target)

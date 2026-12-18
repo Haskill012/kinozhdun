@@ -3,7 +3,8 @@
 import argparse
 import asyncio
 from collections import Counter
-from datetime import date
+from datetime import date, timedelta
+from itertools import islice
 from hashlib import sha256
 from html import escape
 import json
@@ -25,6 +26,7 @@ from bot.db.engine import create_db_engine, get_session_factory
 from bot.db.models import ChannelPost
 from bot.db.repositories import Repository
 from bot.services import evening_trailer as video
+from bot.services.shorts_writer import enabled
 from bot.services.channel import ChannelPublisher
 from bot.services.shorts_publisher import ShortsPublisher
 from shared.audience import is_readable_title
@@ -49,10 +51,32 @@ async def recommendation_history(publisher):
         return seen, ("tv" if counts["tv"] < counts["movie"] else "movie")
 
 
-def render_candidate(work, seen, prefer):
+def franchise(title):
+    return title.casefold().split(":")[0].rstrip(" 0123456789").strip()
+
+
+def ranked(stream, recent):
+    if not enabled():
+        yield from stream
+        return
+    # Bound catalog lookups before paying for any scripts or downloading trailers.
+    pool = []
+    for item, url in islice(stream, 12):
+        genres = {g["id"] for g in item.get("genres", [])}
+        if genres & {10762, 10767, 10764, 10763} or franchise(item["title"]) in recent:
+            continue
+        score = (min(item.get("popularity") or 0, 100) * .15
+                 + min(10, len(item.get("overview", "")) / 30)
+                 + 2 * (item.get("vote_average") or 0))
+        pool.append((score, item, url))
+    for _, item, url in sorted(pool, key=lambda row: row[0], reverse=True):
+        yield item, url
+
+
+def render_candidate(work, seen, prefer, recent=()):
     kinds = ("tv", "movie") if prefer == "tv" else ("movie", "tv")
     for kind in kinds:
-        for item, url in video.automatic_candidates(work, kind, seen[kind]):
+        for item, url in ranked(video.automatic_candidates(work, kind, seen[kind]), recent):
             if not is_readable_title(item["title"]):
                 continue
             try:
@@ -64,7 +88,10 @@ def render_candidate(work, seen, prefer):
                 continue
             target = work / "recommendation.mp4"
             try:
-                video.render(card, trailer, target, None)
+                from bot.services.shorts_director import direct
+                if not direct(dict(title=item["title"], overview=item["overview"], premiere=False,
+                                   format=kind), trailer, target):
+                    video.render(card, trailer, target, None)
             except (ValueError, subprocess.SubprocessError) as error:
                 logger.warning("Пропущен трейлер TMDB %s/%s (%s).", kind, item["id"], type(error).__name__)
                 continue
@@ -94,8 +121,15 @@ async def publish_evening_short(publisher, prepared=None):
     with TemporaryDirectory(dir=short_root.parent, prefix="evening-") as directory:
         work = Path(directory)
         seen, prefer = await recommendation_history(publisher)
+        recent = set()
+        if enabled():
+            async with publisher.session_factory() as session:
+                titles = await session.scalars(select(ChannelPost.title).where(
+                    ChannelPost.published_at >= date.today() - timedelta(days=7),
+                    ChannelPost.post_type.in_((EVENING, "premiere"))))
+                recent = {franchise(title) for title in titles if title}
         result = (await asyncio.to_thread(prepared_candidate, *prepared) if prepared else
-                  await asyncio.to_thread(render_candidate, work, seen, prefer))
+                  await asyncio.to_thread(render_candidate, work, seen, prefer, recent))
         if result is None:
             return None
         item, card, trailer_url, path = result

@@ -237,7 +237,8 @@ async def daily_shorts_job(
         if reserved:
             logger.info("Результат зарезервированного слота: %s", getattr(post, "status", None))
             return
-        post = await publisher.create_daily_premiere_short()
+        from bot.services.shorts_writer import enabled, rubric
+        post = None if enabled() and rubric() != "premiere" else await publisher.create_daily_premiere_short()
         if post is None or post.status != "published":
             if post is not None:
                 logger.warning(

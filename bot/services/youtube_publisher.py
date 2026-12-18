@@ -120,6 +120,8 @@ def _build_metadata(post: ChannelPost, settings: Settings) -> dict[str, Any]:
         else f"{site_url}/?from=youtube-shorts"
     )
 
+    from bot.services.shorts_writer import attributed, enabled
+    link_url = attributed(link_url, post)
     kind_ru = "Сериал" if post.media_type == "tv" else "Фильм"
     season_line = f" • {post.season_number} сезон" if (post.media_type == "tv" and post.season_number and post.season_number > 1) else ""
 
@@ -186,6 +188,8 @@ def _build_metadata(post: ChannelPost, settings: Settings) -> dict[str, Any]:
     if privacy not in ("private", "unlisted", "public"):
         privacy = "private"
 
+    if enabled() and post.post_type == "evening_recommendation":
+        description = ("Подпишись на канал, чтобы каждый вечер получать новую рекомендацию.\n" + description)[:4900]
     category_id = str(getattr(settings, "YOUTUBE_CATEGORY_ID", None) or os.getenv("YOUTUBE_CATEGORY_ID") or "1").strip()
 
     return {

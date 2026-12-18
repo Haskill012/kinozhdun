@@ -366,7 +366,6 @@ class TestChannelPublisher(unittest.IsolatedAsyncioTestCase):
     async def test_daily_premiere_short_never_picks_past_release(self):
         """Проверка: для ежедневного шортса строго отсекаются прошедшие премьеры (август/сентябрь при октябре)."""
         from unittest.mock import patch
-        from pathlib import Path
         target_date = date(2026, 10, 25)
 
         mock_tmdb = MagicMock()
@@ -389,8 +388,8 @@ class TestChannelPublisher(unittest.IsolatedAsyncioTestCase):
             tmdb_client=mock_tmdb,
         )
 
-        with patch("bot.services.shorts_publisher.ShortsPublisher.ensure_short_for_post", new_callable=AsyncMock) as mock_short:
-            mock_short.return_value = Path("dummy.mp4")
+        # Test selection before delivery replaces the date with a verified regional date.
+        with patch.object(publisher, "publish_post_by_id", new_callable=AsyncMock):
             post = await publisher.create_daily_premiere_short(target_date=target_date)
 
         self.assertIsNotNone(post)
