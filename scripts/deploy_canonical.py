@@ -18,6 +18,7 @@ DEFAULT_KEY = Path.home() / ".ssh" / "kinojdun_codex_deploy"
 
 REMOTE = r'''
 import fcntl
+import http.client
 import os
 import json
 import subprocess
@@ -57,14 +58,22 @@ with lock_path.open('a') as lock:
         run(compose + ['-p', 'kinozhdun-regcloud', 'up', '-d', '--no-deps', '--force-recreate', 'kinozhdun-bot'])
         run(compose + ['-p', 'kinozhdun-c909279', 'build', 'kinozhdun-site'])
         run(compose + ['-p', 'kinozhdun-c909279', 'up', '-d', '--no-deps', '--force-recreate', 'kinozhdun-site'])
-        time.sleep(4)
+        # Loading the catalog can take tens of seconds on a cold start.
+        deadline = time.monotonic() + 120
+        while True:
+            try:
+                with urllib.request.urlopen('http://127.0.0.1:8099/health', timeout=5) as response:
+                    if response.status == 200 and json.load(response).get('status') == 'ok':
+                        break
+            except (OSError, ValueError, http.client.HTTPException):
+                pass
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Site did not become healthy within 120 seconds")
+            time.sleep(2)
         for name in ('kinozhdun_bot', 'kinozhdun_site_live', 'kinojdun-scenora-renderer-1'):
             running = run(['docker', 'inspect', '-f', '{{.State.Running}}', name]).stdout.strip()
             if running != 'true':
                 raise RuntimeError(f'{name} is not running')
-        with urllib.request.urlopen('http://127.0.0.1:8099/health', timeout=10) as response:
-            if response.status != 200:
-                raise RuntimeError(f'health returned {response.status}')
     except Exception:
         run(['git', 'switch', '--detach', old_sha], check=False)
         run(renderer + ['up', '-d', '--no-deps', 'renderer'], check=False)
