@@ -311,7 +311,7 @@ class ChannelPublisher:
 
                 msg = await self.bot.send_video(
                     chat_id=chat_id,
-                    video=FSInputFile(str(v_path)),
+                    video=FSInputFile(str(v_path), filename="kinozhdun.mp4") if v_path.suffix == ".telegram" else FSInputFile(str(v_path)),
                     thumbnail=thumb_input,
                     caption=caption,
                     reply_markup=reply_markup,
@@ -609,12 +609,20 @@ class ChannelPublisher:
 
             telegram_confirmed = False
             try:
+                telegram_video = video_path
+                if post.post_type == "premiere" and shorts_pub and video_path:
+                    import os
+                    if os.getenv("SCENORA_GUIDE_ENABLED") == "1":
+                        digest = hashlib.sha256(Path(video_path).read_bytes()).hexdigest()
+                        variant = shorts_pub.output_root / f"gen_{post.id}" / (digest + ".telegram")
+                        if variant.is_file():
+                            telegram_video = variant
                 message_id = await self._send_post_to_telegram(
                     chat_id=self.settings.TELEGRAM_CHANNEL_ID,
                     post_text=post_text,
                     poster_path=post.poster_path,
                     reply_markup=reply_markup,
-                    video_path=video_path,
+                    video_path=telegram_video,
                     require_video=requires_video,
                 )
                 await repo.mark_channel_post_published(post.id, message_id)

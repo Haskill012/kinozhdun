@@ -69,7 +69,7 @@ def ffmpeg(*args, **kwargs):
                           check=True, **kwargs)
 
 
-def speech_kit(text):
+def speech_kit(text, *, profile=None):
     key = os.environ.get("YANDEX_SPEECHKIT_API_KEY")
     if not key:
         raise ValueError("Set YANDEX_SPEECHKIT_API_KEY or supply --speech-directory for this card.")
@@ -77,6 +77,8 @@ def speech_kit(text):
     speed = float(os.getenv("YANDEX_SPEECHKIT_SPEED", "1.08"))
     model = os.getenv("YANDEX_SPEECHKIT_MODEL", "general").strip().lower()
     role = os.getenv("YANDEX_SPEECHKIT_ROLE", "").strip()
+    if profile:
+        voice, model, role, speed = profile
     if voice == "filipp":
         model, role = "general", ""
     hints = [{"voice": voice}]
@@ -396,8 +398,8 @@ def render(film, trailer, target, speech_directory):
         if guide_enabled:
             from bot.services.scenora_guide import append_guide
             finished = work / "guided.mp4"
-            length = append_guide(film, staged, length, trailer, timing, finished,
-                                  outro_seconds=outro_seconds)
+            length = append_guide(film, staged, length, trailer, timing, finished)
+            outro_seconds = 0
             staged = finished
         if outro_seconds:
             finished = work / "with-outro.mp4"

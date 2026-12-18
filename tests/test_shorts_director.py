@@ -47,9 +47,49 @@ def test_shots():
 
 def test_reject_scripts():
     with pytest.raises(ValueError):
+        w.validate({"beats":[{"shot":"face","speech":"Смотри если любишь клаустрофобию и борьбу за жизнь"}]*6})
+    with pytest.raises(ValueError):
         w.validate({"beats":[{"shot":"face","speech":"http://test.ru привет"}]*6})
 
 
 def test_separate_sentences():
     subs = d.captions("Кит", [(0, .3, "Он."), (.3, .4, "Следом")], 6)
     assert not any("Он." in line and "Следом" in line for line in subs.splitlines())
+
+
+def test_three_drafts_and_edit(monkeypatch):
+    calls = []
+    def fake(facts, key, **kwargs):
+        calls.append(kwargs)
+        return {"beats": ["body"], "usage": {}}
+    monkeypatch.setattr(w, "write", fake)
+    assert len(w.editorial({"title": "Кит"})[1]) == 4
+    assert len({c["angle"] for c in calls[:3]}) == 3
+    assert calls[3]["draft"] == [["body"]] * 3
+
+
+def test_telegram_edition(monkeypatch, tmp_path):
+    from bot.services import evening_trailer
+    monkeypatch.setattr(w, "enabled", lambda: True)
+    monkeypatch.setattr(w, "reviewed", lambda facts: [{"speech": "Завязка"}, {"speech": "Финал"}])
+    calls = []
+    monkeypatch.setattr(evening_trailer, "speech_kit", lambda line, profile: calls.append(line) or b"a")
+    videos = {}
+    def render(source, title, beats, target, synth, guide=False, **kwargs):
+        videos[target] = (guide, [synth(b["speech"]) for b in beats])
+    monkeypatch.setattr(d, "produce", render)
+    assert d.direct({"overview":"Фильм", "title":"Кит"}, None, "generic", "tg")
+    assert not videos["generic"][0] and videos["tg"][0]
+    assert calls.count("Завязка") == 1 and "Отслеживать" in calls[-1]
+
+
+def test_audio_and_voice(tmp_path):
+    import wave
+    from bot.services.shorts_score import compose
+    assert d.delivery("denis", "warm")[1:3] == ("livetts", "casual")
+    assert d.delivery("filipp", "quiet")[3] < d.delivery("filipp", "urgent")[3]
+    track = tmp_path / "mix.wav"
+    compose(track, 6, [0, 1], 2)
+    with wave.open(str(track)) as audio:
+        assert audio.getnframes() == 6 * 48000
+        assert any(audio.readframes(1000))

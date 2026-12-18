@@ -805,8 +805,12 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
         logger.info("Полноэкранный монтаж премьерного шортса #%s.", post.id)
         from .shorts_director import direct
         from .premiere_trailer import post_payload
-        facts = dict(title=post.title, overview=post_payload(post).get("overview"), premiere=True)
-        if not await asyncio.to_thread(direct, facts, trailer_raw, staged_path):
+        facts = dict(title=post.title, overview=post_payload(post).get("overview"),
+                     premiere=True, format=post.media_type)
+        from uuid import uuid4
+        telegram = work_dir / (uuid4().hex + ".preview")
+        if not await asyncio.to_thread(direct, facts, trailer_raw, staged_path,
+                                       telegram if os.getenv("SCENORA_GUIDE_ENABLED") == "1" else None):
             await asyncio.to_thread(render, card_from_post(post), trailer_raw, staged_path, None)
         if not await asyncio.to_thread(self.validate_short, staged_path):
             logger.error("Экспорт шортса #%s не прошёл проверку", post.id)
@@ -824,6 +828,10 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
         except (OSError, subprocess.SubprocessError):
             logger.warning("Не удалось сделать обложку премьерного шортса #%s.", post.id)
 
+        if telegram.exists():
+            import hashlib
+            digest = hashlib.sha256(staged_path.read_bytes()).hexdigest()
+            telegram.replace(work_dir / (digest + ".telegram"))
         staged_path.replace(target_path)
         logger.info("Премьерный шортс сохранён: %s", target_path)
         return target_path
