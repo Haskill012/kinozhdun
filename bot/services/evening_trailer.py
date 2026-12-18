@@ -460,14 +460,42 @@ def trailer_urls(media_type, item, today):
                 yield f"https://www.youtube.com/watch?v={video['key']}"
 
 
+def recommendation_date_window(media_type, today):
+    """Keep the evening recommendation format focused on recent releases."""
+    is_tv = media_type == "tv"
+    env_key = "EVENING_MAX_TV_AGE_YEARS" if is_tv else "EVENING_MAX_MOVIE_AGE_YEARS"
+    default_years = 5 if is_tv else 3
+    try:
+        years = int(os.getenv(env_key, str(default_years)))
+    except ValueError:
+        years = default_years
+    if not 1 <= years < today.year:
+        years = default_years
+    earliest = today.replace(year=today.year - years,
+                             day=28 if (today.month, today.day) == (2, 29) else today.day)
+    return earliest.isoformat(), today.isoformat()
+
+
+def is_recent_recommendation(media_type, item, window):
+    key = "first_air_date" if media_type == "tv" else "release_date"
+    try:
+        release = date.fromisoformat(item.get(key) or "").isoformat()
+    except (TypeError, ValueError):
+        return False
+    earliest, latest = window
+    return earliest <= release <= latest
+
+
 def automatic_candidates(output_dir, media_type, excluded=()):
     is_tv = media_type == "tv"
-    date_key = "first_air_date" if is_tv else "release_date"
-    discover_key = "first_air_date.lte" if is_tv else "primary_release_date.lte"
-    today = date.today().isoformat()
+    discover_key = "first_air_date" if is_tv else "primary_release_date"
+    window = recommendation_date_window(media_type, date.today())
+    earliest, today = window
     for page in range(1, 4):
         results = tmdb(f"discover/{media_type}", language="ru-RU", sort_by="popularity.desc",
-                       page=page, include_adult="false", **{discover_key: today, "vote_count.gte": 250})
+                       page=page, include_adult="false",
+                       **{f"{discover_key}.gte": earliest, f"{discover_key}.lte": today,
+                          "vote_count.gte": 250})
         for item in results.get("results", []):
             item_id = int(item["id"])
             prefix = "tmdb-tv" if is_tv else "tmdb"
@@ -475,8 +503,7 @@ def automatic_candidates(output_dir, media_type, excluded=()):
                 continue
             details = tmdb(f"{media_type}/{item_id}", language="ru-RU")
             title = details.get("name" if is_tv else "title") or ""
-            air_date = details.get(date_key) or ""
-            if not air_date or air_date > today or not details.get("overview"):
+            if not is_recent_recommendation(media_type, details, window) or not details.get("overview"):
                 continue
             if not re.search("[А-Яа-яЁё]", title):
                 continue

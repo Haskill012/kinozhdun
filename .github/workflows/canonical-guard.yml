@@ -20,6 +20,7 @@ jobs:
       - name: Run regression tests
         run: >-
           python -m unittest
+          tests.test_evening_recency
           tests.test_scheduler
           tests.test_shorts_publisher
           tests.test_handlers_flow

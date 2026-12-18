@@ -73,12 +73,13 @@ def render_candidate(work, seen, prefer):
 
 
 def prepared_candidate(kind, tmdb_id, path):
+    item = video.tmdb(f"{kind}/{tmdb_id}", language="ru-RU")
+    window = video.recommendation_date_window(kind, date.today())
+    if not video.is_recent_recommendation(kind, item, window):
+        logger.info("Пропущена подготовленная рекомендация TMDB %s/%s: дата вне окна.", kind, tmdb_id)
+        return None
     if not ShortsPublisher.validate_short(path):
         raise ValueError("Подготовленный ролик не прошёл проверку.")
-    item = video.tmdb(f"{kind}/{tmdb_id}", language="ru-RU")
-    release = item.get("first_air_date" if kind == "tv" else "release_date")
-    if not release or release > date.today().isoformat():
-        raise ValueError("Уже вышедший тайтл не подтверждён.")
     item = {**item, "media_type": kind, "title": item["name" if kind == "tv" else "title"]}
     return item, video.from_tmdb(item), None, path
 
