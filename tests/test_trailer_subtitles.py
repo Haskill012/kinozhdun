@@ -92,6 +92,76 @@ def test_translate_rejects_broken_response(monkeypatch):
                     {"title": "Фильм"})
 
 
+def test_polish_falls_back_for_missing(monkeypatch):
+    monkeypatch.setattr(t, "deepseek_api_key", lambda: "sk-test")
+
+    def fake_request(url, auth, body):
+        payload = {"choices": [{"message": {"content": json.dumps(
+            {"lines": [{"i": 0, "gender": "female"}, {"i": 1, "gender": "male"}]},
+            ensure_ascii=False)}}]}
+        return json.dumps(payload, ensure_ascii=False).encode()
+
+    monkeypatch.setattr(t, "request", fake_request)
+    result = t.polish([[0, 1, "I saw it"], [1, 2, "He came"]],
+                      {0: "Я видел это", 1: "Он пришёл"}, {"title": "Фильм", "cast": []})
+    assert result[0] == "Я видела это"
+    assert result[1] == "Он пришёл"
+
+
+def test_feminize_deterministic():
+    assert t.feminize("Я видел это раньше") == "Я видела это раньше"
+    assert t.feminize("Он сказал, что был рад") == "Он сказала, что была рада"
+    assert t.feminize("Смысл не ясен") == "Смысл не ясен"
+    assert t.feminize("Я испугался и вернулся.") == "Я испугалась и вернулась."
+
+
+def test_translate_screen_texts_maps(monkeypatch):
+    monkeypatch.setattr(t, "deepseek_api_key", lambda: "sk-test")
+
+    def fake_request(url, auth, body):
+        payload = {"choices": [{"message": {"content": json.dumps(
+            {"translations": [{"i": 0, "text": "В кино с 12 июня"}]}, ensure_ascii=False)}}]}
+        return json.dumps(payload, ensure_ascii=False).encode()
+
+    monkeypatch.setattr(t, "request", fake_request)
+    result = t.translate_screen_texts(["In theaters June 12", "MARVEL STUDIOS"],
+                                      {"title": "Фильм"})
+    assert result[0] == "В кино с 12 июня"
+    assert result[1] == "MARVEL STUDIOS"
+
+
+def test_cluster_texts_merges_same_text():
+    hits = [
+        {"t": 1.0, "box": (100, 200, 300, 40), "text": "JUNE 12", "score": 0.9},
+        {"t": 3.5, "box": (102, 202, 300, 40), "text": "JUNE 12", "score": 0.8},
+        {"t": 6.0, "box": (500, 500, 200, 30), "text": "Other", "score": 0.9},
+    ]
+    clusters = t.cluster_texts(hits, 10.0)
+    assert len(clusters) == 2
+    merged = next(c for c in clusters if c["text"] == "JUNE 12")
+    assert merged["start"] <= 1.0 and merged["end"] >= 3.5
+
+
+def test_filter_clusters_drops_small_and_brand_zone():
+    clusters = [
+        {"start": 0, "end": 5, "box": (50, 40, 300, 30), "text": "TITLE", "score": 0.9},
+        {"start": 0, "end": 5, "box": (100, 200, 30, 20), "text": "SMALL", "score": 0.9},
+        {"start": 0, "end": 5, "box": (100, 200, 300, 40), "text": "IN CINEMAS", "score": 0.9},
+    ]
+    kept = t.filter_clusters(clusters, 1920, 1080)
+    assert [c["text"] for c in kept] == ["IN CINEMAS"]
+
+
+def test_overlay_events_escape_text():
+    clusters = [{"start": 1.0, "end": 3.0, "box": (100, 200, 300, 40)}]
+    events = t.overlay_events(clusters, {0: "В кино {с 12}"}, 1920, 1080)
+    assert len(events) == 2
+    assert "\\p1" in events[0]
+    assert "В кино с 12" in events[1]
+    assert "{с 12}" not in events[1]
+    assert "\\pos" in events[1]
+
+
 def test_journal_persists(tmp_path):
     journal = t.Journal(tmp_path)
     journal.record({"youtube_key": "abc123def45", "title": "Тест"})
