@@ -146,12 +146,12 @@ def ff(*args, cwd=None):
                                     *map(str, args)], cwd=cwd, timeout=420)
 
 
-def recognize(path):
+def recognize(path, lang="ru-RU"):
     audio = ff("-i", path, "-vn", "-ac", 1, "-c:a", "libopus", "-b:a", "32k", "-f", "ogg", "-")
     auth = "Api-Key " + os.environ["YANDEX_SPEECHKIT_API_KEY"].strip()
     model = dict(model="general", audioProcessingType="FULL_DATA",
                  audioFormat={"containerAudio": {"containerAudioType": "OGG_OPUS"}},
-                 languageRestriction={"restrictionType": "WHITELIST", "languageCode": ["ru-RU"]})
+                 languageRestriction={"restrictionType": "WHITELIST", "languageCode": [lang]})
     op = json.loads(request(STT + "recognizeFileAsync", auth,
                             dict(content=base64.b64encode(audio).decode(), recognitionModel=model)))
     for _ in range(100):
