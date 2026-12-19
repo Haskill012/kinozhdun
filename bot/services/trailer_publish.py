@@ -181,6 +181,7 @@ async def publish_trailer_post(post_id: int, session_factory, settings, bot: Bot
         width=width,
         height=height,
         reply_markup=kb,
+        request_timeout=900,
     )
     async with session_factory() as session:
         repo = Repository(session)
