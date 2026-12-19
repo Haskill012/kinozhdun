@@ -15,6 +15,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 && rm 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+# rapidocr подтягивает opencv-python (нужен libxcb) — оставляем только headless-сборку
+RUN pip uninstall -y opencv-python && pip install --no-cache-dir --force-reinstall opencv-python-headless==4.11.0.86
+
 # Копирование исходного кода приложения
 COPY bot/ ./bot/
 COPY scenora/guide.wav ./scenora/guide.wav
