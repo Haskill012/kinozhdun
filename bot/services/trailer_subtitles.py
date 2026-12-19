@@ -9,12 +9,14 @@ ASS-субтитры -> ffmpeg burn-in -> валидация. Публикаци
 from __future__ import annotations
 
 import argparse
+import difflib
 import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
+from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -140,8 +142,12 @@ def detail(media_type: str, tmdb_id: int) -> dict:
         "media_type": media_type,
         "tmdb_id": tmdb_id,
         "title": data.get("title" if media_type == "movie" else "name") or "",
+        "original_title": (data.get("original_title") if media_type == "movie"
+                           else data.get("original_name")) or "",
         "overview": data.get("overview") or "",
         "studio": studio,
+        "companies": [c.get("name") for c in data.get("production_companies", [])
+                      if c.get("name")],
         "cast": cast,
         "release_date": (data.get("release_date") if media_type == "movie"
                          else data.get("first_air_date")) or "",
@@ -213,6 +219,7 @@ def translate(lines: list, meta: dict) -> dict[int, str]:
     body = {
         "model": os.getenv("TRAILER_SUBTITLE_MODEL", "deepseek-flash"),
         "thinking": {"type": "disabled"},
+        "temperature": 0,
         "max_tokens": 1600,
         "response_format": {"type": "json_object"},
         "messages": [
@@ -293,6 +300,7 @@ def polish(lines: list, translated: dict[int, str], meta: dict) -> dict[int, str
     body = {
         "model": os.getenv("TRAILER_SUBTITLE_MODEL", "deepseek-flash"),
         "thinking": {"type": "disabled"},
+        "temperature": 0,
         "max_tokens": 1200,
         "response_format": {"type": "json_object"},
         "messages": [
@@ -325,20 +333,35 @@ def translate_screen_texts(texts: list[str], meta: dict) -> dict[int, str]:
     key = deepseek_api_key()
     if not key:
         raise ValueError("Missing DeepSeek key")
-    prompt = ("Переведи короткие надписи из кинотрейлера (титры, имена актёров, даты премьер, "
-              "вывески) на русский. Если это логотип или имя собственное, которое не переводят "
-              "(название фильма, бренд), верни исходный текст без перевода. Максимум 46 символов "
-              "на строку. Ответ строго JSON: {\"translations\":[{\"i\":0,\"text\":\"...\"},...]} "
-              "— по одному элементу на каждый входной текст.")
+    prompt = ("Ты переводчик титров и надписей из кинотрейлера. На входе текст, распознанный "
+              "OCR (возможны ошибки, лишние фоновые вывески и обрывки слов) и данные фильма. "
+              "Верни для каждого входного текста одну осмысленную русскую надпись.\n"
+              "Правила:\n"
+              "- Переводи смысл, восстанавливая искажённые OCR слова по контексту и названию "
+              "фильма (original_title / title). Например, обрывок «GERS OOOMSDAY» при "
+              "original_title «Avengers: Doomsday» — это «Мстители: Судный день».\n"
+              "- Игнорируй фоновые вывески (магазины, указатели), повторы и обрывки, не "
+              "относящиеся к титрам; если после очистки осмысленного текста нет — верни "
+              "пустую строку.\n"
+              "- Имена актёров и создателей транслитерируй по-русски: Naomi Scott → Наоми "
+              "Скотт, Kit Harington → Кит Харрингтон.\n"
+              "- Логотипы и названия студий/дистрибьюторов (MARVEL STUDIOS, TIFF, MACRO, "
+              "SIGNATURE) не переводи — верни как есть или пустую строку.\n"
+              "- Пиши с заглавной буквы, до 70 символов.\n"
+              "Ответ строго JSON: {\"translations\":[{\"i\":0,\"text\":\"...\"},...]} — "
+              "по одному элементу на каждый входной текст.")
     body = {
         "model": os.getenv("TRAILER_SUBTITLE_MODEL", "deepseek-flash"),
         "thinking": {"type": "disabled"},
+        "temperature": 0,
         "max_tokens": 1400,
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": prompt},
             {"role": "user", "content": json.dumps(
-                {"title": meta["title"], "texts": list(enumerate(texts))},
+                {"title": meta["title"], "original_title": meta.get("original_title", ""),
+                 "companies": meta.get("companies", []),
+                 "texts": list(enumerate(texts))},
                 ensure_ascii=False)},
         ],
     }
@@ -348,7 +371,7 @@ def translate_screen_texts(texts: list[str], meta: dict) -> dict[int, str]:
     for row in data.get("translations", []):
         i = row.get("i")
         text = (row.get("text") or "").strip()
-        if isinstance(i, int) and 0 <= i < len(texts) and text and len(text) <= 60:
+        if isinstance(i, int) and 0 <= i < len(texts) and len(text) <= 90:
             result[i] = text
     for i in range(len(texts)):
         result.setdefault(i, texts[i])
@@ -360,8 +383,8 @@ def safe(text: str) -> str:
 
 
 def ass_subtitles(lines: list, translated: dict[int, str], duration: float,
-                  overlays: list[str] = (), width: int = 1920, height: int = 1080) -> str:
-    """ASS-файл: бренд-плашка сверху, субтитры снизу, оверлеи поверх надписей."""
+                  screens: list[str] = (), width: int = 1920, height: int = 1080) -> str:
+    """ASS-файл: бренд-плашка, субтитры речи, перевод надписей на экране."""
     header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {width}
@@ -372,6 +395,7 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding
 Style: Base,Segoe UI,58,&H00FFFFFF,&H00FFFFFF,&H00111111,&H80000000,0,0,0,0,100,100,0,0,1,3,1,2,64,64,56,1
+Style: Screen,Segoe UI,46,&H0058FAD4,&H0058FAD4,&H00111111,&H80000000,0,-1,0,0,100,100,0,0,1,2,1,2,90,90,150,1
 Style: Brand,Segoe UI,34,&H0058FAD4,&H0058FAD4,&H00111111,&H60000000,-1,0,0,0,100,100,0,0,1,2,1,7,0,0,0,1
 
 [Events]
@@ -380,7 +404,7 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
     events = [header]
     events.append(f"Dialogue: 0,{_stamp(0.0)},{_stamp(duration)},Brand,,0,0,0,,"
                   + rf"{{\pos(72,64)}}{BRAND}")
-    events.extend(overlays)
+    events.extend(screens)
     for index, (start, end, _text) in enumerate(lines):
         next_at = lines[index + 1][0] if index + 1 < len(lines) else end
         events.append(
@@ -394,7 +418,7 @@ def _stamp(value: float) -> str:
     return f"0:{cs // 6000:02}:{cs // 100 % 60:02}.{cs % 100:02}"
 
 
-OCR_STEP = 2.5
+OCR_STEP = 1.0
 _ocr = None
 
 
@@ -407,15 +431,21 @@ def _ocr_engine():
 
 
 def sample_frames(video: Path, work: Path, step: float = OCR_STEP) -> list[tuple[float, Path]]:
-    """Кадры каждые step секунд для OCR."""
+    """Кадры каждые step секунд; таймстампы берём из showinfo."""
     folder = work / "frames"
-    folder.mkdir(exist_ok=True)
-    subprocess.run(
-        [encoder(), "-nostdin", "-loglevel", "error", "-y", "-i", str(video),
-         "-vf", f"fps=1/{step}", "-q:v", "4", str(folder / "f%05d.jpg")],
-        check=True, timeout=300)
+    if folder.exists():
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True)
+    result = subprocess.run(
+        [encoder(), "-nostdin", "-loglevel", "info", "-y", "-i", str(video),
+         "-vf", f"fps=1/{step},showinfo", "-q:v", "4", str(folder / "f%05d.jpg")],
+        capture_output=True, text=True, errors="replace", timeout=900)
+    times = [float(m.group(1)) for m in re.finditer(r"pts_time:([\d.]+)", result.stderr)]
     frames = sorted(folder.glob("f*.jpg"))
-    return [(index * step, path) for index, path in enumerate(frames)]
+    if len(times) != len(frames):
+        print(f"  timestamp parse mismatch: {len(times)} vs {len(frames)}", flush=True)
+        times = [index * step for index in range(len(frames))]
+    return list(zip(times, frames))
 
 
 def ocr_hits(frames: list[tuple[float, Path]]) -> list[dict]:
@@ -437,79 +467,136 @@ def ocr_hits(frames: list[tuple[float, Path]]) -> list[dict]:
     return hits
 
 
-def cluster_texts(hits: list[dict], duration: float) -> list[dict]:
-    """Объединение одинаковых надписей по времени с медианным прямоугольником."""
-    def norm(text: str) -> str:
-        return " ".join(text.casefold().split())
+def _clean(text: str) -> str:
+    return re.sub(r"[^0-9a-zа-яё]+", "", text.casefold())
 
-    groups: dict[str, dict] = {}
+
+def frame_observations(hits: list[dict]) -> list[dict]:
+    """Склеивает OCR-строки одного кадра в одну надпись (сверху вниз)."""
+    by_time: dict[float, list[dict]] = {}
     for hit in hits:
-        text = norm(hit["text"])
-        if not text:
+        by_time.setdefault(hit["t"], []).append(hit)
+    observations = []
+    for t in sorted(by_time):
+        # Кредитный блок/дисклеймеры — это десяток мелких строк: OCR их не читает,
+        # поэтому в кадрах с плотным мелким текстом такие хиты отбрасываем.
+        small_hits = [hit for hit in by_time[t] if hit["box"][3] < 30]
+        credit_block = len(small_hits) >= 4
+        rows = []
+        for hit in by_time[t]:
+            x, y, w, h = hit["box"]
+            if hit["score"] < 0.55 or h < 14:
+                continue
+            if credit_block and h < 30:
+                continue
+            if x < 420 and y < 110:  # зона нашей бренд-плашки
+                continue
+            if len(_clean(hit["text"])) < 3:
+                continue
+            rows.append(hit)
+        if not rows:
+            observations.append({"t": t, "key": "", "text": ""})
             continue
-        group = groups.setdefault(text, {"t": [], "boxes": [], "scores": [], "text": hit["text"]})
-        group["t"].append(hit["t"])
-        group["boxes"].append(hit["box"])
-        group["scores"].append(hit["score"])
-    clusters = []
-    for group in groups.values():
-        times = sorted(group["t"])
-        boxes = group["boxes"]
-        x = sorted(b[0] for b in boxes)[len(boxes) // 2]
-        y = sorted(b[1] for b in boxes)[len(boxes) // 2]
-        w = sorted(b[2] for b in boxes)[len(boxes) // 2]
-        h = sorted(b[3] for b in boxes)[len(boxes) // 2]
-        score = max(group["scores"])
-        clusters.append({
-            "start": max(0.0, times[0] - OCR_STEP / 2),
-            "end": min(duration, times[-1] + OCR_STEP),
-            "box": (int(x), int(y), int(w), int(h)),
-            "text": group["text"],
-            "score": score,
-        })
-    clusters.sort(key=lambda c: (c["start"], c["box"][1]))
-    return clusters
+        # Берём только колонку вокруг самого крупного текста кадра: фоновые
+        # вывески по краям (STATION, COFFEE и т.п.) в неё не попадают.
+        anchor = max(rows, key=lambda hit: hit["box"][3])
+        ax, _, aw, _ = anchor["box"]
+        rows = [hit for hit in rows
+                if hit["box"][0] + hit["box"][2] >= ax - 150 and hit["box"][0] <= ax + aw + 150]
+        rows.sort(key=lambda hit: (hit["box"][1], hit["box"][0]))
+        text = " ".join(hit["text"] for hit in rows)
+        observations.append({"t": t, "key": _clean(text), "text": text})
+    return observations
 
 
-def filter_clusters(clusters: list[dict], width: int, height: int) -> list[dict]:
-    """Надписи, которые стоит переводить: крупные, читаемые, вне бренд-плашки."""
-    kept = []
-    for cluster in clusters:
-        x, y, w, h = cluster["box"]
-        text = "".join(ch for ch in cluster["text"] if ch.isalnum())
-        if len(text) < 4:
-            continue
-        if cluster["score"] < 0.55 or w < 48 or h < 16:
-            continue
-        if x < 420 and y < 110:  # не затираем бренд-плашку
-            continue
-        if x < 0 or y < 0 or x + w > width or y + h > height:
-            continue
-        kept.append(cluster)
-    return kept
+def _similar(a: str, b: str) -> bool:
+    if not a or not b:
+        return False
+    if a == b or a in b or b in a:
+        return True
+    return difflib.SequenceMatcher(None, a, b).ratio() >= 0.82
 
 
-def overlay_events(clusters: list[dict], translated: dict[int, str],
-                   width: int, height: int) -> list[str]:
-    """ASS-события: тёмная подложка и перевод поверх исходной надписи."""
+def screen_segments(observations: list[dict], duration: float,
+                    step: float = OCR_STEP) -> list[dict]:
+    """Смысловые отрезки надписей: одна и та же надпись живёт несколько кадров."""
+    segments: list[dict] = []
+    current: dict | None = None
+
+    def close():
+        nonlocal current
+        if current is not None and current["end"] - current["start"] >= step * 0.75:
+            variants = Counter(current["variants"])
+            best = max(variants, key=lambda text: (variants[text], len(text)))
+            current["text"] = best
+            segments.append(current)
+        current = None
+
+    for obs in observations:
+        key, t = obs["key"], obs["t"]
+        if key:
+            if current is not None and _similar(current["key"], key):
+                current["end"] = t + step
+                current["variants"].append(obs["text"])
+                if len(obs["text"]) > len(current["text"]):
+                    current["text"] = obs["text"]
+            else:
+                close()
+                current = {"start": t, "end": t + step, "key": key,
+                           "text": obs["text"], "variants": [obs["text"]]}
+        elif current is not None and t > current["end"] + step * 1.2:
+            close()
+    close()
+
+    result = []
+    for seg in segments:
+        seg["start"] = max(0.0, seg["start"] - 0.25)
+        seg["end"] = min(duration, seg["end"] + 0.3)
+        seg.pop("variants", None)
+        result.append(seg)
+    for index in range(len(result) - 1):
+        result[index]["end"] = min(result[index]["end"], result[index + 1]["start"] - 0.05)
+    return [seg for seg in result if seg["end"] - seg["start"] >= 0.4]
+
+
+def _wrap_screen(text: str, width: int = 44) -> list[str]:
+    if len(text) <= width:
+        return [text]
+    words = text.split()
+    lines, line = [], ""
+    for word in words:
+        joined = f"{line} {word}".strip()
+        if line and len(joined) > width:
+            lines.append(line)
+            line = word
+        else:
+            line = joined
+    if line:
+        lines.append(line)
+    return lines
+
+
+def screen_events(segments: list[dict], translated: dict[int, str], duration: float) -> list[str]:
+    """ASS-события перевода надписей: нижняя зона субтитров, стиль Screen."""
+    items: list[list] = []
+    for index, segment in enumerate(segments):
+        text = (translated.get(index) or "").strip()
+        if not text or _clean(text) == _clean(segment["text"]):
+            continue  # OCR-мусор или непереводимый логотип — не выводим
+        start = max(0.0, segment["start"] - 0.2)
+        end = min(duration, segment["end"] + 0.2)
+        if items and _clean(items[-1][2]) == _clean(text) and start <= items[-1][1] + 0.8:
+            items[-1][1] = max(items[-1][1], end)
+        else:
+            items.append([start, end, text])
     events = []
-    pad = 8
-    for index, cluster in enumerate(clusters):
-        x, y, w, h = cluster["box"]
-        x = max(0, min(x, width - 8))
-        y = max(0, min(y, height - 8))
-        text = translated[index]
-        size = max(20, min(60, int(h * 0.72)))
-        # Подложка: залитый прямоугольник поверх оригинала.
+    for start, end, text in items:
+        lines = _wrap_screen(text)
+        size = 46 if len(lines) == 1 else 40
+        body = r"\N".join(safe(line) for line in lines[:2])
         events.append(
-            f"Dialogue: 0,{_stamp(cluster['start'])},{_stamp(cluster['end'])},Base,,0,0,0,,"
-            + rf"{{\pos({x},{y})\p1\1c&H101010&\alpha&H50&}}m 0 0 l {w} 0 l {w} {h} l 0 {h}"
-            + r"{\p0}")
-        # Перевод текстом на подложке.
-        events.append(
-            f"Dialogue: 0,{_stamp(cluster['start'])},{_stamp(cluster['end'])},Base,,0,0,0,,"
-            + rf"{{\pos({x + pad},{y + max(2, (h - size) // 2)})\fs{size}\b1}}"
-            + safe(text))
+            f"Dialogue: 0,{_stamp(start)},{_stamp(end)},Screen,,0,0,0,,"
+            + rf"{{\fad(120,120)\fs{size}}}" + body)
     return events
 
 
@@ -607,32 +694,42 @@ def build(item: dict, output_root: Path, *, source: str = "", fresh: bool = Fals
     print(f"  translated {len(translated)} lines", flush=True)
     polished = polish(lines, translated, meta)
     print(f"  polished {len(polished)} lines", flush=True)
-    overlay_texts: list[dict] = []
+    screen_texts: list[dict] = []
+    screens: list[str] = []
     try:
-        ocr_cache = work / "ocr.json"
+        hits_cache = work / "hits.json"
+        ocr_cache = work / "screen_segments.json"
         if ocr_cache.is_file() and not fresh:
-            clusters = json.loads(ocr_cache.read_text(encoding="utf-8"))
-            print(f"  ocr cache: {len(clusters)} clusters", flush=True)
+            segments = json.loads(ocr_cache.read_text(encoding="utf-8"))
+            print(f"  screen cache: {len(segments)} segments", flush=True)
         else:
-            frames = sample_frames(raw, work)
-            clusters = filter_clusters(cluster_texts(ocr_hits(frames), info["seconds"]),
-                                       info["width"], info["height"])
-            ocr_cache.write_text(json.dumps(clusters, ensure_ascii=False, indent=2),
+            if hits_cache.is_file() and not fresh:
+                hits = json.loads(hits_cache.read_text(encoding="utf-8"))
+            else:
+                frames = sample_frames(raw, work)
+                hits = ocr_hits(frames)
+                hits_cache.write_text(json.dumps(hits, ensure_ascii=False), encoding="utf-8")
+            observations = frame_observations(hits)
+            segments = screen_segments(observations, info["seconds"])
+            ocr_cache.write_text(json.dumps(segments, ensure_ascii=False, indent=2),
                                  encoding="utf-8")
-        print(f"  ocr clusters: {len(clusters)}", flush=True)
-        if clusters:
-            screen = translate_screen_texts([c["text"] for c in clusters], meta)
-            overlay_texts = [{"original": c["text"], "translated": screen[i],
-                              "start": round(c["start"], 1), "end": round(c["end"], 1)}
-                             for i, c in enumerate(clusters)]
-            overlays = overlay_events(clusters, screen, info["width"], info["height"])
-        else:
-            overlays = []
+        print(f"  screen segments: {len(segments)}", flush=True)
+        if segments:
+            screen = translate_screen_texts([s["text"] for s in segments], meta)
+            company_keys = {_clean(name) for name in meta.get("companies", [])}
+            company_keys.add(_clean(meta.get("studio", "")))
+            for i in list(screen):
+                if _clean(screen[i]) in company_keys:
+                    screen[i] = ""
+            screen_texts = [{"original": s["text"], "translated": screen[i],
+                             "start": round(s["start"], 1), "end": round(s["end"], 1)}
+                            for i, s in enumerate(segments)]
+            screens = screen_events(segments, screen, info["seconds"])
     except Exception as error:
         print(f"  ocr skipped: {type(error).__name__}: {error}", flush=True)
-        overlays = []
+        screens = []
     subs = work / "subs.ass"
-    subs.write_text(ass_subtitles(lines, polished, info["seconds"], overlays,
+    subs.write_text(ass_subtitles(lines, polished, info["seconds"], screens,
                                   info["width"], info["height"]), encoding="utf-8")
     finished = work / "finished.mp4"
     if not burn(raw, subs, finished):
@@ -667,7 +764,7 @@ def build(item: dict, output_root: Path, *, source: str = "", fresh: bool = Fals
         "resolution": f"{info['width']}x{info['height']}",
         "words": len(words),
         "lines": len(lines),
-        "on_screen_texts": overlay_texts,
+        "on_screen_texts": screen_texts,
         "video": str(target.relative_to(ROOT)) if target.is_relative_to(ROOT) else str(target),
         "sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
         "built_at": datetime.now().astimezone().isoformat(timespec="seconds"),

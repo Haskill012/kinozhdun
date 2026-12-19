@@ -130,36 +130,72 @@ def test_translate_screen_texts_maps(monkeypatch):
     assert result[1] == "MARVEL STUDIOS"
 
 
-def test_cluster_texts_merges_same_text():
+def test_frame_observations_joins_lines():
     hits = [
-        {"t": 1.0, "box": (100, 200, 300, 40), "text": "JUNE 12", "score": 0.9},
-        {"t": 3.5, "box": (102, 202, 300, 40), "text": "JUNE 12", "score": 0.8},
-        {"t": 6.0, "box": (500, 500, 200, 30), "text": "Other", "score": 0.9},
+        {"t": 1.0, "box": (100, 300, 200, 40), "text": "NAOMI", "score": 0.9},
+        {"t": 1.0, "box": (100, 360, 200, 40), "text": "SCOTT", "score": 0.9},
+        {"t": 1.0, "box": (50, 40, 300, 30), "text": "BRAND", "score": 0.9},
     ]
-    clusters = t.cluster_texts(hits, 10.0)
-    assert len(clusters) == 2
-    merged = next(c for c in clusters if c["text"] == "JUNE 12")
-    assert merged["start"] <= 1.0 and merged["end"] >= 3.5
+    obs = t.frame_observations(hits)
+    assert obs[0]["text"] == "NAOMI SCOTT"
+    assert obs[0]["key"] == "naomiscott"
 
 
-def test_filter_clusters_drops_small_and_brand_zone():
-    clusters = [
-        {"start": 0, "end": 5, "box": (50, 40, 300, 30), "text": "TITLE", "score": 0.9},
-        {"start": 0, "end": 5, "box": (100, 200, 30, 20), "text": "SMALL", "score": 0.9},
-        {"start": 0, "end": 5, "box": (100, 200, 300, 40), "text": "IN CINEMAS", "score": 0.9},
+def test_frame_observations_drops_side_signs():
+    hits = [
+        {"t": 1.0, "box": (846, 263, 139, 53), "text": "WHATIF", "score": 0.9},
+        {"t": 1.0, "box": (786, 309, 249, 67), "text": "THE MAP", "score": 0.9},
+        {"t": 1.0, "box": (391, 311, 195, 50), "text": "STATION", "score": 0.9},
+        {"t": 1.0, "box": (1728, 443, 38, 19), "text": "CFFEE", "score": 0.8},
     ]
-    kept = t.filter_clusters(clusters, 1920, 1080)
-    assert [c["text"] for c in kept] == ["IN CINEMAS"]
+    obs = t.frame_observations(hits)
+    assert obs[0]["text"] == "WHATIF THE MAP"
 
 
-def test_overlay_events_escape_text():
-    clusters = [{"start": 1.0, "end": 3.0, "box": (100, 200, 300, 40)}]
-    events = t.overlay_events(clusters, {0: "В кино {с 12}"}, 1920, 1080)
+def test_screen_events_merges_identical_consecutive():
+    segments = [
+        {"start": 1.0, "end": 2.0, "text": "ONE"},
+        {"start": 2.1, "end": 3.0, "text": "ONE"},
+        {"start": 5.0, "end": 6.0, "text": "TWO"},
+    ]
+    translated = {0: "Один", 1: "Один", 2: "Два"}
+    events = t.screen_events(segments, translated, 10.0)
     assert len(events) == 2
-    assert "\\p1" in events[0]
-    assert "В кино с 12" in events[1]
-    assert "{с 12}" not in events[1]
-    assert "\\pos" in events[1]
+    assert "Один" in events[0] and "Два" in events[1]
+
+
+def test_screen_segments_merge_and_gap():
+    obs = [
+        {"t": 0.0, "key": "hello", "text": "Hello"},
+        {"t": 1.0, "key": "hello", "text": "Hello"},
+        {"t": 2.0, "key": "", "text": ""},
+        {"t": 3.0, "key": "hello", "text": "Hello"},
+        {"t": 6.0, "key": "", "text": ""},
+        {"t": 9.0, "key": "bye", "text": "Bye"},
+    ]
+    segs = t.screen_segments(obs, 20.0)
+    assert len(segs) == 2
+    assert segs[0]["start"] == 0.0 and segs[0]["end"] >= 4.0
+    assert segs[1]["text"] == "Bye"
+
+
+def test_screen_events_uses_bottom_zone_and_skips_untranslated():
+    segments = [
+        {"start": 0.0, "end": 2.0, "text": "NAOMI SCOTT", "key": "naomiscott"},
+        {"start": 3.0, "end": 4.0, "text": "MARVEL STUDIOS", "key": "marvelstudios"},
+        {"start": 5.0, "end": 6.0, "text": "RACMM", "key": "racmm"},
+    ]
+    translated = {0: "Наоми Скотт", 1: "MARVEL STUDIOS", 2: ""}
+    events = t.screen_events(segments, translated, 10.0)
+    assert len(events) == 1
+    assert ",Screen," in events[0]
+    assert "\\pos" not in events[0] and "\\p1" not in events[0]
+    assert "Наоми Скотт" in events[0]
+
+
+def test_wrap_screen_splits_long_text():
+    lines = t._wrap_screen("А ЧТО ЕСЛИ БЫ ВЫ СМОГЛИ ВЕРНУТЬСЯ В ПРОШЛОЕ?", 24)
+    assert len(lines) >= 2 and all(len(line) <= 24 for line in lines)
 
 
 def test_journal_persists(tmp_path):
