@@ -125,7 +125,7 @@ def validate(beats, facts):
         raise ValueError("Финальная реплика должна приглашать подписаться")
     problems = writer.repetition_issues(writer.history_lines(beats), facts["recent_scripts"])
     if problems:
-        raise ValueError(str(problems))
+        raise ValueError(str(problems).replace("Реплика 6", "Последняя реплика 10"))
     return beats
 
 
@@ -155,22 +155,36 @@ def editorial(facts):
     Перед кульминацией короткий вопрос с запятой (сначала действие, затем ставка), tone curious.
     Не повторяй «Кому довериться». Остальные tone: urgent для действия, quiet для доверительной речи,
     tense для напряжения, warm для тёплого финала. Последняя фраза самостоятельное приглашение
-    подписаться с конкретной пользой. shot по смыслу каждой фразы: action, wide, dark или face.
+    подписаться с конкретной пользой. Начни её с жанра или конкретной пользы. Не начинай с «Подпишись, чтобы».
+    shot по смыслу каждой фразы: action, wide, dark или face.
     JSON {"beats":[{"speech":"фраза","tone":"urgent","shot":"action"}]}."""
     draft, usage = ask(task, data)
     calls.append(usage)
     for _ in range(5):
         data["draft"] = draft["beats"]
         draft, usage = ask(task + """ Ты второй редактор. Исправь errors, убери штампы и повторы.
-        Сверь все события с overview, вычеркни неподтверждённые детали. Верни beats целиком
+        Сверь все события с overview, вычеркни неподтверждённые детали. Верни beats целиком,
+        а в endings добавь пять альтернативных приглашений подписаться с разными началами
+        (массив строк по 6–12 слов, без новых фактов и обещаний конкретного выпуска),
         и verified=true только если проверил их.""", data)
         calls.append(usage)
         try:
             if draft.get("verified") is True:
+                beats = draft["beats"]
+                if len(beats) == 10:
+                    used = {tuple(writer.tokens(old[-1])[:3]) for old in facts["recent_scripts"]}
+                    for line in [beats[-1]["speech"], *(draft.get("endings") or [])]:
+                        if (isinstance(line, str) and 4 <= len(line.split()) <= 14
+                                and "подпи" in line.casefold()
+                                and tuple(writer.tokens(line)[:3]) not in used):
+                            beats[-1].update(speech=line, tone="warm")
+                            break
                 return validate(draft["beats"], facts), calls
             data["errors"] = "Удали спорные утверждения"
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             data["errors"] = str(error)
+            if "реплика 10" in data["errors"]:
+                data["errors"] += " Измени первые три слова в последней фразе, поставь глагол подписки в конце."
     raise ValueError("Rejected magazine script: " + data["errors"])
 
 

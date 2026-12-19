@@ -64,6 +64,20 @@ def test_editor_and_history():
     assert len(m.shortlist([dict(hook=str(i), scores=[i]*7) for i in range(11)])) == 3
 
 
+def test_editor_replaces_only_repeated_invite(monkeypatch):
+    beats = [dict(speech=f"Вечером герой отправляется искать друга в город {word}.",
+                  shot="face",tone="quiet") for word in "раз два три четыре пять шесть семь восемь девять десять".split()]
+    beats[6].update(speech="Как спасти друга, если время истекает?",tone="curious")
+    beats[-1].update(speech="Подпишись, чтобы получать новые рекомендации.")
+    history = [["Другой сюжет"]*5 + ["Подпишись, чтобы получать обзоры."]]
+    replacement = "Любишь детективы? Тогда подписывайся на наши подборки."
+    responses = iter([dict(ideas=[dict(hook="Заход",scores=[9]*7)]), dict(beats=beats),
+                      dict(beats=beats,verified=True,endings=[replacement])])
+    monkeypatch.setattr(m,"ask",lambda *a:(next(responses),{}))
+    final, _ = m.editorial(dict(edition="story",recent_scripts=history))
+    assert final[-1]["speech"] == replacement
+
+
 @pytest.mark.parametrize("mode", ["news","story"])
 def test_stage_no_publish(tmp_path, monkeypatch, mode):
     from bot.services.shorts_publisher import ShortsPublisher
