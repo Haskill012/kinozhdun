@@ -116,8 +116,8 @@ def validate(beats, facts):
                 or beat["tone"] not in ("quiet","tense","warm","urgent","curious")):
             raise ValueError("Проверь длину реплик, числа прописью, shot и tone")
         lines.append(line)
-    if not 75 <= len(" ".join(lines).split()) <= 111 or len(set(lines)) != 10:
-        raise ValueError("Нужно от 75 до 111 слов без повторов")
+    if not 60 <= len(" ".join(lines).split()) <= 115 or len(set(lines)) != 10:
+        raise ValueError("Нужно от 60 до 115 слов без повторов")
     if not any(b["tone"] == "curious" and "," in b["speech"] and b["speech"].endswith("?")
                for b in beats[1:-1]):
         raise ValueError("Добавь вопрос с запятой и tone curious")
@@ -159,7 +159,7 @@ def editorial(facts):
     JSON {"beats":[{"speech":"фраза","tone":"urgent","shot":"action"}]}."""
     draft, usage = ask(task, data)
     calls.append(usage)
-    for _ in range(3):
+    for _ in range(5):
         data["draft"] = draft["beats"]
         draft, usage = ask(task + """ Ты второй редактор. Исправь errors, убери штампы и повторы.
         Сверь все события с overview, вычеркни неподтверждённые детали. Верни beats целиком
@@ -171,7 +171,7 @@ def editorial(facts):
             data["errors"] = "Удали спорные утверждения"
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             data["errors"] = str(error)
-    raise ValueError("Rejected magazine script")
+    raise ValueError("Rejected magazine script: " + data["errors"])
 
 
 def event_text(event):
@@ -200,6 +200,9 @@ def render(item, trailer, work, today):
 
     options = dict(synth=speak, section=SECTIONS[mode], notes=notes,
                    logo=fetch_mark(item), rating=rating_for(item, today))
+    seconds = sum(len(speak(b["speech"]))/96000 for b in beats)
+    if not 22 <= seconds <= 52:
+        raise ValueError(f"Voice duration {seconds:.1f}s")
     target = work/"video.mp4"
     director.produce(trailer, item["title"], beats, target, **options)
     if not ShortsPublisher.validate_short(target):
@@ -227,7 +230,8 @@ def build(work, mode, seen, recent, today):
             continue
         trailer = work/(url[-11:] + ".mp4")
         try:
-            if not video.download_trailer(url, trailer):
+            from .premiere_trailer import HD_TRAILER_FORMAT
+            if not video.download_trailer(url, trailer, format_selector=HD_TRAILER_FORMAT):
                 continue
             tried.add(item["id"])
             attempts += 1
@@ -235,7 +239,8 @@ def build(work, mode, seen, recent, today):
             LOG.info("Magazine %s ready: %s", mode, item["title"])
             return result
         except Exception as exc:
-            LOG.warning("Magazine %s skipped TMDB %s (%s)", mode, item["id"], type(exc).__name__)
+            LOG.warning("Magazine %s skipped TMDB %s (%s)", mode, item["id"],
+                        str(exc)[:120] if isinstance(exc, ValueError) else type(exc).__name__)
             if attempts >= 3:
                 break
         finally:

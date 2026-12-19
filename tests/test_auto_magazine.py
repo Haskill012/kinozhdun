@@ -45,6 +45,9 @@ def test_editor_and_history():
     beats[6].update(speech="Как спасти друга, если время истекает?",tone="curious")
     beats[-1].update(speech="Подпишись — подберём ещё фантастику на вечер.",tone="warm")
     assert m.validate(beats,dict(recent_scripts=[]))
+    compact = [dict(b, speech=b["speech"].replace("далеко из дома ", "")) for b in beats]
+    assert len(" ".join(b["speech"] for b in compact).split()) < 75
+    assert m.validate(compact,dict(recent_scripts=[]))
     with pytest.raises(ValueError):
         m.validate(beats,dict(recent_scripts=[w.history_lines(beats)]))
     assert len(m.shortlist([dict(hook=str(i), scores=[i]*7) for i in range(11)])) == 3
@@ -66,7 +69,8 @@ def test_stage_no_publish(tmp_path, monkeypatch, mode):
                 media_type="tv" if mode=="news" else "movie",
                 event=m.upcoming(returning(),DAY) if mode=="news" else None)
     monkeypatch.setattr(m,"candidates",lambda *a:[(item,"https://www.youtube.com/watch?v=abcdefghijk")])
-    monkeypatch.setattr(m.video,"download_trailer",lambda *a:True)
+    monkeypatch.setattr(m.director,"perform",lambda *a:bytes(3*96000))
+    monkeypatch.setattr(m.video,"download_trailer",lambda *a,**kw:True)
     folder = tmp_path/"slot"
     for _ in range(2):
         m.prepare(folder,mode,{},set(),DAY)
