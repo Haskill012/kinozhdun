@@ -242,7 +242,7 @@ def stamp(t):
     return f"0:{n//6000:02}:{n//100%60:02}.{n%100:02}"
 
 
-def captions(title, words, duration):
+def captions(title, words, duration, section=None, notes=()):
     header = """[Script Info]
 PlayResX: 1080
 PlayResY: 1920
@@ -257,8 +257,19 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     def line(a, b, style, text):
         return f"Dialogue: 0,{stamp(a)},{stamp(b)},{style},,0,0,0,,{text}\n"
     title = title.translate(str.maketrans("", "", "{}\\\r\n"))
-    header += line(0, duration, "Brand", "КиноЖдун")
-    header += line(3, duration, "Brand", r"{\pos(64,218)\fs48\c&HFFFFFF&}" + title)
+    if section:
+        section = section.translate(str.maketrans("", "", "{}\\\r\n"))
+        header += line(0, duration, "Brand", r"{\pos(64,122)\fs40}КиноЖдун   {\c&HFFFFFF&\fs32\fsp3}" + section)
+        header += line(.3, duration, "Brand", r"{\move(64,204,64,177,0,300)\fad(200,0)\fs53\c&HFFFFFF&}" + title)
+        header += line(0, duration, "Brand",
+                       r"{\an7\pos(66,252)\bord0\shad0\p1\fscx0\t(0,%d,\fscx100)}m 0 0 l 866 0 866 5 0 5" % (duration*1000))
+    else:
+        header += line(0, duration, "Brand", "КиноЖдун")
+        header += line(3, duration, "Brand", r"{\pos(64,218)\fs48\c&HFFFFFF&}" + title)
+    for start, end, note in notes:
+        label = note.translate(str.maketrans("", "", "{}\\\r\n"))
+        header += line(start, min(end, duration), "Brand",
+                       r"{\an5\pos(505,1570)\fs38\fsp2\fad(180,180)\bord3}" + label)
     group = []
     for i, (start, length, word) in enumerate(words):
         group.append((start, word))
@@ -302,8 +313,25 @@ def dub(beats, path, synth):
     return words
 
 
+def timed_parts(starts, ends):
+    """Distribute each narrated scene across its own source cues at frame boundaries."""
+    frame = 0
+    parts = []
+    for cues, end in zip(starts, ends, strict=True):
+        count = round(end*30)-frame
+        if not cues or min(cues) < 0 or count < 1:
+            raise ValueError("Invalid scene cues")
+        n = min(len(cues), max(1, count//30))
+        for j, start in enumerate(cues[:n]):
+            size = count//n + int(j < count % n)
+            parts.append((start, size/30))
+            frame += size
+    return parts
+
+
 def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
-            guide=False, score=None, series=False, frames=None, logo=None, rating=None):
+            guide=False, score=None, series=False, frames=None, logo=None, rating=None,
+            starts=None, section=None, notes=(), focus=None):
     from .shorts_credits import panel
     from .scenora_guide import DURATION, tracking_frames
     source, target = source.resolve(), target.resolve()
@@ -317,7 +345,7 @@ def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
         else:
             words = asyncio.run(speech(text, voice, rate))
         duration = words[-1][0] + words[-1][1] + .45
-        if not 12 < duration < 38:
+        if not 12 < duration < (61 if section else 38):
             raise ValueError(f"Speech duration {duration}")
         ends = []
         count = 0
@@ -331,11 +359,14 @@ def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
             if frames is None:
                 frames = work / "frames"
                 tracking_frames(frames, title, DURATION, series)
-        shots = [s for s in analyze(source)
+        shots = [] if starts else [s for s in analyze(source)
                  if all(s[0] >= b or s[0] + s[1] <= a for a, b in exclude)]
         try:
-            parts = plan(shots, beats, ends + [duration])
+            parts = (timed_parts(starts, ends + [duration]) if starts else
+                     plan(shots, beats, ends + [duration]))
         except ValueError:
+            if starts:
+                raise
             # Short trailer: pack consecutive safe intervals without gaps from greedy picks.
             parts = []
             remaining = duration
@@ -351,11 +382,15 @@ def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
                 raise
         centers = frame_faces(source, [a for a, _ in parts])
         visible = [w for w in words if cue is None or w[0] < cue]
-        (work / "sub.ass").write_text(captions(title, visible, cue or duration), encoding="utf8")
+        (work / "sub.ass").write_text(captions(title, visible, cue or duration, section, notes), encoding="utf8")
         playlist = []
         for i, ((start, length), center) in enumerate(zip(parts, centers, strict=True)):
             name = f"{i}.mp4"
+            center = (focus or {}).get(str(start), center)
             crop = f"crop=trunc(ih*9/32)*2:ih:(iw-ow)*{center or .5}:0,fps=30,setsar=1"
+            if section:
+                gamma = 1.42 if i == 0 and section in ("ДЕТАЛИ", "СЮЖЕТ") else 1.13
+                crop += f",eq=gamma={gamma}:saturation=1.08"
             ff("-ss", start, "-threads", 2, "-i", source, "-t", length, "-vf", crop,
                "-af", f"afade=d=.05,afade=t=out:st={max(0,length-.10)}:d=.09".replace("=.", "=0."),
                "-c:v", "libx264", "-crf", 15, "-preset", "veryfast", "-threads", 2,
@@ -369,6 +404,8 @@ def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
                f"[duck][voice]amix=inputs=2:duration=first:normalize=0,afade=t=out:st={duration-.32}:d=0.32,"
                "loudnorm=I=-15:TP=-1.5:LRA=8[a];"
                "[0:v]scale=1080:1920,setsar=1,fps=30,ass=sub.ass:fontsdir=/app/bot/assets/fonts,tpad=stop_mode=clone:stop_duration=0.5")
+        if section:
+            mix = mix.replace("fps=30,ass=", "fps=30,drawbox=y=0:w=iw:h=270:color=0x0b1017@0.78:t=fill,ass=")
         extra = []
         if guide:
             extra = ["-framerate", "30", "-i", str(frames.resolve()/"%03d.png")]

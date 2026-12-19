@@ -272,7 +272,15 @@ def editorial(facts, key=None):
     raise ValueError("Script failed final review")
 
 
-def reviewed(facts):
+def history_lines(beats):
+    lines = [b["speech"] for b in beats]
+    if len(lines) == 6:
+        return lines
+    question = next((s for s in reversed(lines[:-1]) if s.endswith("?")), lines[-2])
+    return [*lines[:4], question, lines[-1]]
+
+
+def reviewed(facts, editor=None):
     facts = dict(facts, rubric="premiere" if facts.get("premiere") else rubric())
     # Reserve one episode including all drafts, reviews and repairs.
     path = Path(os.getenv("SHORTS_USAGE_DB", "/app/data/director.sqlite3"))
@@ -288,9 +296,9 @@ def reviewed(facts):
         calls = []
         for _ in range(2):
             # Do not hold a database lock during DeepSeek calls.
-            beats, usage = editorial(dict(facts, recent_scripts=recent_scripts(db)))
+            beats, usage = (editor or editorial)(dict(facts, recent_scripts=recent_scripts(db)))
             calls.extend(usage)
-            lines = [b["speech"] for b in beats]
+            lines = history_lines(beats)
             db.execute("BEGIN IMMEDIATE")
             if repetition_issues(lines, recent_scripts(db)):
                 db.rollback()  # Another worker may have just accepted a similar script.

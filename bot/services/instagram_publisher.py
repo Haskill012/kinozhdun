@@ -182,6 +182,9 @@ def _build_caption(post: ChannelPost, settings: Settings) -> str:
     kind_ru = "Сериал" if post.media_type == "tv" else "Фильм"
     if post.post_type == "evening_recommendation":
         label = "Сериал на вечер" if post.media_type == "tv" else "Кино на вечер"
+        if post.media_type == "tv" and overview.startswith("Сезон ") and "(TMDB)." in overview:
+            return (f"🍿 Продолжение — {raw_title}\n{overview}\n\n"
+                    "Подпишись, чтобы не пропустить новую серию.\n#кинождун #сериалы")[:2150]
         hashtag = "#" + label.lower().replace(" ", "")
         return (f"🍿 {label}: {raw_title}\n{kind_ru} · {post.network or ''}\n\n"
                 f"{overview}\n\nСохрани на вечер.\n#кинождун {hashtag} #чтопосмотреть")[:2150]

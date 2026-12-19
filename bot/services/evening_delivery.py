@@ -114,7 +114,15 @@ def prepared_candidate(kind, tmdb_id, path):
     return item, video.from_tmdb(item), None, path
 
 
-async def publish_evening_short(publisher, prepared=None, *, reserved=None, manual=False):
+async def recent_titles(publisher):
+    async with publisher.session_factory() as session:
+        titles = await session.scalars(select(ChannelPost.title).where(
+            ChannelPost.published_at >= date.today() - timedelta(days=7),
+            ChannelPost.post_type.in_((EVENING, "premiere"))))
+        return {franchise(title) for title in titles if title}
+
+
+async def publish_evening_short(publisher, prepared=None, *, reserved=None, manual=False, edition=None):
     settings = publisher.settings
     if not (settings.CHANNEL_POSTING_ENABLED and settings.CHANNEL_AUTO_PUBLISH
             and settings.TELEGRAM_CHANNEL_ID and settings.SHORTS_AUTO_PUBLISH and settings.SHORTS_ENABLED):
@@ -125,14 +133,32 @@ async def publish_evening_short(publisher, prepared=None, *, reserved=None, manu
     with TemporaryDirectory(dir=short_root.parent, prefix="evening-") as directory:
         work = Path(directory)
         seen, prefer = await recommendation_history(publisher)
-        recent = set()
-        if enabled():
-            async with publisher.session_factory() as session:
-                titles = await session.scalars(select(ChannelPost.title).where(
-                    ChannelPost.published_at >= date.today() - timedelta(days=7),
-                    ChannelPost.post_type.in_((EVENING, "premiere"))))
-                recent = {franchise(title) for title in titles if title}
-        if reserved:
+        recent = await recent_titles(publisher) if enabled() else set()
+        if edition:
+            from . import magazine
+            from datetime import datetime
+            today = datetime.now(magazine.MSK).date()
+            folder = magazine.slot(today, edition)
+            manifest = folder/"magazine.json"
+            result = None
+            if manifest.is_file():
+                data = json.loads(manifest.read_text(encoding="utf8"))
+                item = data["item"]
+                if (data["card"]["edition"] == edition and item["id"] not in seen[item["media_type"]]
+                        and franchise(item["title"]) not in recent
+                        and await asyncio.to_thread(magazine.still_valid, data, today)
+                        and await asyncio.to_thread(magazine.ready, folder, data)):
+                    reserved = folder
+                    result = item, data["card"], None, folder/"video.mp4"
+            if not result:
+                data = await asyncio.to_thread(magazine.build, work, edition, seen, recent, today)
+                if not data and edition == "news":
+                    data = await asyncio.to_thread(magazine.build, work, "story", seen, recent, today)
+                if not data or not await asyncio.to_thread(magazine.still_valid, data, today):
+                    return None
+                reserved = work
+                result = data["item"], data["card"], None, work/"video.mp4"
+        elif reserved:
             data = json.loads((reserved / ("ready.json" if manual else "approved.json")).read_text())
             if data["type"] != "evening":
                 raise ValueError("Unexpected slot type")
@@ -157,6 +183,8 @@ async def publish_evening_short(publisher, prepared=None, *, reserved=None, manu
             overview = overview[:437].rsplit(" ", 1)[0] + "…"
         rubric = "Сериал на вечер" if kind == "tv" else "Кино на вечер"
         hashtag = "#СериалНаВечер" if kind == "tv" else "#КиноНаВечер"
+        if card.get("edition") == "news":
+            rubric, hashtag = "Продолжение", "#Продолжение"
         post_text = (f"🍿 <b>{rubric}: {escape(title)}</b>\n"
                      f"{'Сериал' if kind == 'tv' else 'Фильм'} · {escape(studio)}\n\n"
                      f"{escape(overview)}\n\n{hashtag} #КиноЖдун")
@@ -171,7 +199,8 @@ async def publish_evening_short(publisher, prepared=None, *, reserved=None, manu
                     title=title, content_hash=identity, post_type=EVENING, event_type=EVENING,
                     media_type=kind, tmdb_id=tmdb_id, network=studio, trailer_url=trailer_url,
                     poster_path=item.get("poster_path"), status="pending", post_text=post_text,
-                    payload=json.dumps({"overview": overview, "studio": studio}, ensure_ascii=False),
+                    payload=json.dumps({"overview": overview, "studio": studio,
+                                        "edition": card.get("edition")}, ensure_ascii=False),
                 )
                 await session.commit()
             except IntegrityError:

@@ -18,6 +18,7 @@ def script():
 
 
 def test_limits(monkeypatch, tmp_path):
+    monkeypatch.setattr(w, "rubric", lambda: "evening")
     monkeypatch.setenv("SHORTS_USAGE_DB", str(tmp_path / "ledger.db"))
     monkeypatch.setenv("SHORTS_MONTHLY_ATTEMPTS", "1")
     beats = script()
@@ -28,6 +29,7 @@ def test_limits(monkeypatch, tmp_path):
 
 
 def test_history_rewrite_across_rubrics(monkeypatch, tmp_path):
+    monkeypatch.setattr(w, "rubric", lambda: "evening")
     import sqlite3
     path = tmp_path / "director.sqlite3"
     monkeypatch.setenv("SHORTS_USAGE_DB", str(path))

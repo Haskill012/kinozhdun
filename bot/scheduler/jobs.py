@@ -224,7 +224,8 @@ async def weekly_digest_job(
 
 
 async def daily_shorts_job(
-    bot: Bot, session_factory, settings: Settings, tmdb_client: Optional[TMDBClient] = None
+    bot: Bot, session_factory, settings: Settings, tmdb_client: Optional[TMDBClient] = None,
+    edition=None,
 ) -> None:
     """Ежедневное создание и дистрибуция вертикального шортса (Shorts/Reels/Clips) о главной премьере."""
     if not getattr(settings, "SHORTS_ENABLED", True) or not getattr(settings, "SHORTS_AUTO_PUBLISH", True):
@@ -238,6 +239,11 @@ async def daily_shorts_job(
             logger.info("Результат зарезервированного слота: %s", getattr(post, "status", None))
             return
         from bot.services.shorts_writer import enabled, rubric
+        if edition and enabled():
+            from bot.services.evening_delivery import publish_evening_short
+            post = await publish_evening_short(publisher, edition=edition)
+            logger.info("Выпуск %s: %s", edition, getattr(post, "status", "не подготовлен"))
+            return
         post = None if enabled() and rubric() != "premiere" else await publisher.create_daily_premiere_short()
         if post is None or post.status != "published":
             if post is not None:
@@ -568,9 +574,16 @@ def setup_scheduler(
         replace_existing=True,
     )
 
-    # Три публикации в день (10:00, 14:30, 19:00 МСК).
-    shorts_slots = getattr(settings, "SHORTS_SCHEDULE_SLOTS", ((10, 0), (14, 30), (19, 0)))
+    from bot.services.magazine import SCHEDULE, prepare_job
+    shorts_slots = getattr(settings, "SHORTS_SCHEDULE_SLOTS", ((10, 0), *SCHEDULE))
     for idx, (sh_hour, sh_min) in enumerate(shorts_slots):
+        edition = SCHEDULE.get((sh_hour, sh_min))
+        if edition:
+            hour, minute = divmod(sh_hour*60+sh_min-45, 60)
+            scheduler.add_job(prepare_job, "cron", hour=hour, minute=minute,
+                              coalesce=True, max_instances=1, misfire_grace_time=600,
+                              kwargs=dict(session_factory=session_factory, settings=settings, mode=edition),
+                              id=f"magazine_prepare_{edition}", replace_existing=True)
         scheduler.add_job(
             daily_shorts_job,
             "cron",
@@ -582,6 +595,7 @@ def setup_scheduler(
                 "session_factory": session_factory,
                 "settings": settings,
                 "tmdb_client": tmdb_client,
+                "edition": edition,
             },
             id=f"channel_daily_shorts_{idx}",
             replace_existing=True,

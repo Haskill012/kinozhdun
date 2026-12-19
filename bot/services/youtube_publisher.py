@@ -177,6 +177,8 @@ def _build_metadata(post: ChannelPost, settings: Settings) -> dict[str, Any]:
 
     if post.post_type == "evening_recommendation":
         label = "сериал на вечер" if post.media_type == "tv" else "кино на вечер"
+        if post.media_type == "tv" and overview.startswith("Сезон ") and "(TMDB)." in overview:
+            label = "новая серия"
         hashtag = "#" + label.replace(" ", "")
         suffix = f" — {label} #Shorts"
         yt_title = raw_title[:100 - len(suffix)].rstrip() + suffix
@@ -189,7 +191,9 @@ def _build_metadata(post: ChannelPost, settings: Settings) -> dict[str, Any]:
         privacy = "private"
 
     if enabled() and post.post_type == "evening_recommendation":
-        description = ("Подпишись на канал, чтобы каждый вечер получать новую рекомендацию.\n" + description)[:4900]
+        invite = ("Подпишись, чтобы следить за продолжениями сериалов." if label == "новая серия"
+                  else "Подпишись на канал, чтобы каждый вечер получать новую рекомендацию.")
+        description = (invite + "\n" + description)[:4900]
     category_id = str(getattr(settings, "YOUTUBE_CATEGORY_ID", None) or os.getenv("YOUTUBE_CATEGORY_ID") or "1").strip()
 
     return {
