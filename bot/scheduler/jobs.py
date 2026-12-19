@@ -1,6 +1,7 @@
 """Фоновые периодические задачи планировщика APScheduler."""
 
 import logging
+import os
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -261,6 +262,19 @@ async def daily_shorts_job(
             logger.info("Кандидатов для ежедневного шортса не найдено или шортс на сегодня уже опубликован.")
     except Exception as e:
         logger.error(f"Ошибка при создании ежедневного шортса: {e}", exc_info=True)
+
+
+async def trailer_subtitles_job(bot: Bot, session_factory, settings: Settings) -> None:
+    """Подготовка новых трейлеров с субтитрами и постановка постов в очередь модерации."""
+    from bot.services.trailer_publish import enabled, prepare_trailer_posts
+
+    if not enabled():
+        return
+    try:
+        created = await prepare_trailer_posts(session_factory, settings, bot)
+        logger.info("Trailer subtitles: queued posts %s", created)
+    except Exception as e:  # noqa: BLE001 — джоб не должен ронять планировщик
+        logger.error(f"Ошибка подготовки трейлеров с субтитрами: {e}", exc_info=True)
 
 
 async def check_vk_feed_job(session_factory, settings: Settings, tmdb_client=None) -> None:
@@ -598,6 +612,20 @@ def setup_scheduler(
                 "edition": edition,
             },
             id=f"channel_daily_shorts_{idx}",
+            replace_existing=True,
+        )
+
+    if os.getenv("TRAILER_SUBTITLES_ENABLED", "false").strip().lower() in ("true", "1", "yes"):
+        scheduler.add_job(
+            trailer_subtitles_job,
+            "cron",
+            hour="6,12,18",
+            minute=10,
+            coalesce=True,
+            max_instances=1,
+            misfire_grace_time=3600,
+            kwargs={"bot": bot, "session_factory": session_factory, "settings": settings},
+            id="trailer_subtitles_prepare",
             replace_existing=True,
         )
 

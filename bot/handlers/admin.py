@@ -152,8 +152,16 @@ async def process_admin_publish(callback: CallbackQuery) -> None:
     post_id = int(callback.data.split(":")[1])
     session_factory = callback.bot["session_factory"]
 
-    publisher = ChannelPublisher(session_factory, settings, callback.bot)
-    success = await publisher.publish_post_by_id(post_id)
+    async with session_factory() as session:
+        repo = Repository(session)
+        target_post = await repo.get_channel_post(post_id)
+    if target_post is not None and target_post.post_type == "trailer_subtitles":
+        from bot.services.trailer_publish import publish_trailer_post
+
+        success = await publish_trailer_post(post_id, session_factory, settings, callback.bot)
+    else:
+        publisher = ChannelPublisher(session_factory, settings, callback.bot)
+        success = await publisher.publish_post_by_id(post_id)
 
     if success:
         await callback.message.edit_text(
@@ -443,4 +451,3 @@ async def cmd_channel_check(message: Message) -> None:
     except Exception as e:
         logger.error(f"Ошибка в cmd_channel_check: {e}", exc_info=True)
         await status_msg.edit_text(f"❌ <b>Ошибка при проверке:</b> <code>{e}</code>")
-
