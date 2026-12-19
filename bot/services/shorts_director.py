@@ -183,7 +183,7 @@ async def speech(text, path, rate):
     return words
 
 
-def analyze(source):
+def analyze(source, *, magazine=False):
     import cv2
     import numpy as np
     raw = ff("-threads", 2, "-i", source, "-t", 210, "-vf", "fps=5,scale=160:90,format=gray",
@@ -194,9 +194,13 @@ def analyze(source):
     movement = np.abs(np.diff(frames.astype(np.int16), axis=0)).mean((1, 2))
     # Score whole continuous intervals, not just their first frame.
     shots = []
-    for i in range(6, int(len(frames) * .87)):
+    # Trailers frequently finish with a release date, logos and end screens.
+    limit = int(len(frames) * .78) if magazine else len(frames)
+    for i in range(6, min(limit, int(len(frames) * .87))):
         for length in (14, 11, 9, 7, 5):
             end = i + length
+            if magazine and (end >= limit or np.mean(frames[i:end] < 18, axis=(1, 2)).max() > .86):
+                continue
             motion = movement[i:end]
             if (end >= len(frames) or min(light[i:end]) < 10 or min(detail[i:end]) < 9
                     or max(motion) > 55 or motion.mean() < .7):
@@ -258,6 +262,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         return f"Dialogue: 0,{stamp(a)},{stamp(b)},{style},,0,0,0,,{text}\n"
     title = title.translate(str.maketrans("", "", "{}\\\r\n"))
     if section:
+        # Keep our subtitles entirely within the reserved lower matte.
+        header = header.replace("78,153,480,1", "78,153,411,1")
         section = section.translate(str.maketrans("", "", "{}\\\r\n"))
         header += line(0, duration, "Brand", r"{\pos(64,122)\fs40}КиноЖдун   {\c&HFFFFFF&\fs32\fsp3}" + section)
         header += line(.3, duration, "Brand", r"{\move(64,204,64,177,0,300)\fad(200,0)\fs53\c&HFFFFFF&}" + title)
@@ -359,7 +365,7 @@ def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
             if frames is None:
                 frames = work / "frames"
                 tracking_frames(frames, title, DURATION, series)
-        shots = [] if starts else [s for s in analyze(source)
+        shots = [] if starts else [s for s in analyze(source, magazine=bool(section))
                  if all(s[0] >= b or s[0] + s[1] <= a for a, b in exclude)]
         try:
             parts = (timed_parts(starts, ends + [duration]) if starts else
@@ -405,7 +411,8 @@ def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
                "loudnorm=I=-15:TP=-1.5:LRA=8[a];"
                "[0:v]scale=1080:1920,setsar=1,fps=30,ass=sub.ass:fontsdir=/app/bot/assets/fonts,tpad=stop_mode=clone:stop_duration=0.5")
         if section:
-            mix = mix.replace("fps=30,ass=", "fps=30,drawbox=y=0:w=iw:h=270:color=0x0b1017@0.78:t=fill,ass=")
+            mix = mix.replace("fps=30,ass=", "fps=30,drawbox=y=0:w=iw:h=270:color=0x0b1017@0.86:t=fill,"
+                              "drawbox=y=1260:w=iw:h=660:color=0x0b1017:t=fill,ass=")
         extra = []
         if guide:
             extra = ["-framerate", "30", "-i", str(frames.resolve()/"%03d.png")]

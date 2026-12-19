@@ -9,6 +9,17 @@ from bot.services import magazine as m, shorts_writer as w
 DAY = date(2026,12,19)
 
 
+def test_magazine_excludes_trailer_credits(monkeypatch):
+    import numpy as np
+    frames = np.broadcast_to(np.arange(160, dtype=np.uint8)+40, (400,90,160)).copy()
+    frames[::2] += 5
+    monkeypatch.setattr(m.director, "ff", lambda *a: frames.tobytes())
+    shots = m.director.analyze("trailer", magazine=True)
+    assert shots and max(a+b for a,b,*_ in shots) <= 80*.78
+    assert "78,153,411,1" in m.director.captions("Кино", [], 35, "СЮЖЕТ")
+    assert "78,153,480,1" in m.director.captions("Кино", [], 35)
+
+
 def returning(day="2027-01-03", season=2, episode=1):
     return dict(status="Returning Series", last_episode_to_air={"id":1},
                 next_episode_to_air=dict(season_number=season,episode_number=episode,air_date=day))

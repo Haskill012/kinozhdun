@@ -192,6 +192,8 @@ def render(item, trailer, work, today):
         month = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()[day.month-1]
         subject = "Новый сезон стартует" if event["episode"] == 1 else "Следующая серия выйдет"
         beats[-2] = dict(speech=f"{subject} {day.day} {month}.", shot="wide", tone="warm")
+    elif item.get("release_date"):
+        notes = [(.4, 8, f"ФИЛЬМ   /   {item['release_date'][:4]}")]
     tones = {b["speech"]: b["tone"] for b in beats}
 
     @lru_cache(maxsize=16)
@@ -279,7 +281,8 @@ def prepare(folder, mode, seen, recent, today):
 
 
 def slot(day, mode):
-    return Path("/app/output/.magazine") / f"{day:%Y%m%d}-{mode}"
+    version = "-v2" if mode == "story" else ""
+    return Path("/app/output/.magazine") / f"{day:%Y%m%d}-{mode}{version}"
 
 
 async def prepare_job(session_factory, settings, mode):
