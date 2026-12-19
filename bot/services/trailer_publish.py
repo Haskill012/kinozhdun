@@ -14,6 +14,7 @@ import html
 import json
 import logging
 import os
+import subprocess
 from pathlib import Path
 
 from aiogram import Bot
@@ -150,6 +151,19 @@ async def publish_trailer_post(post_id: int, session_factory, settings, bot: Bot
     kb = InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="🎬 Карточка на сайте", url=link)
     ]])
+    from bot.services.trailer_subtitles import encoder
+
+    send_path = video_path
+    max_bytes = 49 * 1024 * 1024
+    if send_path.stat().st_size > max_bytes:
+        small = send_path.with_name(send_path.stem + "-telegram.mp4")
+        if not small.is_file() or small.stat().st_size > max_bytes:
+            subprocess.run(
+                [encoder(), "-nostdin", "-loglevel", "error", "-y", "-i", str(send_path),
+                 "-c:v", "libx264", "-preset", "fast", "-crf", "23", "-pix_fmt", "yuv420p",
+                 "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(small)],
+                check=True, timeout=900)
+        send_path = small
     width = height = None
     resolution = str(report.get("resolution", ""))
     if "x" in resolution:
@@ -160,7 +174,7 @@ async def publish_trailer_post(post_id: int, session_factory, settings, bot: Bot
 
     message = await bot.send_video(
         chat_id=settings.TELEGRAM_CHANNEL_ID,
-        video=FSInputFile(str(video_path)),
+        video=FSInputFile(str(send_path)),
         caption=caption_text,
         parse_mode=ParseMode.HTML,
         supports_streaming=True,
@@ -200,7 +214,7 @@ async def _out_of_schedule(limit: int | None) -> None:
     try:
         if limit is not None:
             os.environ["TRAILER_SUBTITLES_LIMIT"] = str(limit)
-        os.environ.setdefault("TRAILER_SUBTITLES_ENABLED", "true")
+        os.environ["TRAILER_SUBTITLES_ENABLED"] = "true"
         created = await prepare_trailer_posts(session_factory, settings, None,
                                               limit=limit)
         async with session_factory() as session:
