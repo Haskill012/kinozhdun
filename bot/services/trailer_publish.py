@@ -57,6 +57,110 @@ def content_hash_for(youtube_key: str) -> str:
     return hashlib.sha256(f"trailer_subtitles:{youtube_key}".encode()).hexdigest()
 
 
+def _vk_plain_caption(report: dict) -> str:
+    """Текст для стены VK (без HTML-разметки)."""
+    title = report.get("title") or "Трейлер"
+    return (f"🎬 {title} — новый трейлер с русскими субтитрами\n\n"
+            f"Официальный трейлер с переводом диалогов и надписей на экране.\n"
+            f"🔗 Карточка на сайте: {site_url(report)}\n\n"
+            f"#трейлер #кинождун #кино")
+
+
+async def publish_trailer_vk(post_id: int, session_factory, settings) -> dict | None:
+    """Загрузить трейлер в VK Видео сообщества и опубликовать запись на стене.
+
+    Требует VK_USER_TOKEN со scope video (ключ пользователя-администратора).
+    Возвращает {'video_id', 'owner_id', 'wall_post_id', 'url'} или None.
+    """
+    import aiohttp
+
+    from bot.db.repositories import Repository
+    from bot.services.vk_client import VKClient
+
+    user_token = (getattr(settings, "VK_USER_TOKEN", None)
+                  or os.getenv("VK_USER_TOKEN") or "").strip()
+    group_id = getattr(settings, "VK_GROUP_ID", None) or int(os.getenv("VK_GROUP_ID") or 0)
+    if not user_token or not group_id:
+        logger.info("VK Video: VK_USER_TOKEN или VK_GROUP_ID не заданы")
+        return None
+
+    async with session_factory() as session:
+        repo = Repository(session)
+        post = await repo.get_channel_post(post_id)
+        if not post:
+            return None
+        payload = json.loads(post.payload or "{}")
+        if payload.get("vk_video"):
+            return payload["vk_video"]
+        report = payload.get("report") or {}
+        video_path = Path(report.get("video_path") or "")
+        if not video_path.is_file():
+            logger.error("VK Video: пост #%s — видео не найдено %s", post_id, video_path)
+            return None
+
+    client = VKClient(settings.VK_ACCESS_TOKEN, group_id, user_token=user_token)
+    try:
+        title = f"{report.get('title') or 'Трейлер'} — трейлер с русскими субтитрами"[:128]
+        description = _vk_plain_caption(report)[:5000]
+        saved = await client.api_call(
+            "video.save",
+            {"group_id": group_id, "name": title, "description": description,
+             "is_private": 0, "wallpost": 0},
+            token=user_token,
+        )
+        upload_url = saved.get("upload_url")
+        video_id = saved.get("video_id")
+        owner_id = saved.get("owner_id") or -group_id
+        if not upload_url or not video_id:
+            raise RuntimeError(f"VK Video: video.save не вернул upload_url/video_id: {saved}")
+        logger.info("VK Video: video.save → video_id=%s, загружаю %s (%.1f МБ)",
+                    video_id, video_path.name, video_path.stat().st_size / 1e6)
+
+        timeout = aiohttp.ClientTimeout(total=1800)
+        async with aiohttp.ClientSession(timeout=timeout) as http:
+            form = aiohttp.FormData()
+            with video_path.open("rb") as fh:
+                form.add_field("video_file", fh, filename="trailer.mp4", content_type="video/mp4")
+                async with http.post(upload_url, data=form) as response:
+                    text = await response.text()
+                    if response.status != 200:
+                        raise RuntimeError(f"VK Video upload HTTP {response.status}: {text[:300]}")
+        try:
+            uploaded = json.loads(text)
+        except ValueError:
+            raise RuntimeError(f"VK Video upload: неожиданный ответ: {text[:300]}")
+        if "error" in uploaded:
+            raise RuntimeError(f"VK Video upload error: {uploaded['error']}")
+        uploaded_video_id = uploaded.get("video_id") or video_id
+        uploaded_owner_id = uploaded.get("owner_id") or owner_id
+        logger.info("VK Video: файл загружен (video_id=%s, owner_id=%s)",
+                    uploaded_video_id, uploaded_owner_id)
+
+        wall_post_id = None
+        try:
+            wall_post_id = await client.post_to_wall(
+                _vk_plain_caption(report),
+                attachments=[f"video{uploaded_owner_id}_{uploaded_video_id}"],
+            )
+            logger.info("VK Video: запись на стене опубликована (post_id=%s)", wall_post_id)
+        except Exception as error:  # noqa: BLE001 — видео уже загружено
+            logger.warning("VK Video: запись на стене не удалась: %s", error)
+
+        result = {"video_id": int(uploaded_video_id), "owner_id": int(uploaded_owner_id),
+                  "wall_post_id": wall_post_id,
+                  "url": f"https://vk.com/video{uploaded_owner_id}_{uploaded_video_id}"}
+        async with session_factory() as session:
+            repo = Repository(session)
+            again = await repo.get_channel_post(post_id)
+            data = json.loads(again.payload or "{}")
+            data["vk_video"] = result
+            again.payload = json.dumps(data, ensure_ascii=False)
+            await session.commit()
+        return result
+    finally:
+        await client.close()
+
+
 def _payload(report: dict) -> str:
     return json.dumps({"report": report}, ensure_ascii=False)
 
@@ -188,6 +292,12 @@ async def publish_trailer_post(post_id: int, session_factory, settings, bot: Bot
         await repo.mark_channel_post_published(post_id, message.message_id)
         await session.commit()
     logger.info("Trailer post #%s published to Telegram (%s).", post_id, message.message_id)
+    try:
+        vk = await publish_trailer_vk(post_id, session_factory, settings)
+        if vk:
+            logger.info("Trailer post #%s: VK Video %s", post_id, vk.get("url"))
+    except Exception as error:  # noqa: BLE001 — Telegram уже опубликован
+        logger.warning("Trailer post #%s: VK Video не опубликован: %s", post_id, error)
     return True
 
 
@@ -237,8 +347,25 @@ def main() -> None:
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--post-id", type=int, default=None,
                         help="опубликовать конкретный пост из очереди")
+    parser.add_argument("--vk-post-id", type=int, default=None,
+                        help="загрузить трейлер существующего поста в VK Video")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
+    if args.vk_post_id is not None:
+        from bot.config import Settings
+        from bot.db.engine import create_db_engine, get_session_factory
+
+        async def _run_vk():
+            settings = Settings.from_env()
+            engine = create_db_engine(settings.DATABASE_URL)
+            try:
+                result = await publish_trailer_vk(args.vk_post_id, get_session_factory(engine), settings)
+                print(f"vk #{args.vk_post_id}: {result}", flush=True)
+            finally:
+                await engine.dispose()
+
+        asyncio.run(_run_vk())
+        return
     if args.post_id is not None:
         from bot.config import Settings
         from bot.db.engine import create_db_engine, get_session_factory
