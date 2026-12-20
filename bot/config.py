@@ -75,8 +75,8 @@ class Settings:
     YANDEX_SPEECHKIT_API_KEY: str | None = None
     YANDEX_SPEECHKIT_FOLDER_ID: str | None = None
     YANDEX_SPEECHKIT_MODEL: str = "livetts"
-    YANDEX_SPEECHKIT_VOICE: str = "denis"
-    YANDEX_SPEECHKIT_ROLE: str = "casual"
+    YANDEX_SPEECHKIT_VOICE: str = "vasily"
+    YANDEX_SPEECHKIT_ROLE: str = "sales"
     YANDEX_SPEECHKIT_SPEED: str = "1.04"
     YOUTUBE_POSTING_ENABLED: bool = False
     YOUTUBE_CLIENT_ID: str | None = None
@@ -201,8 +201,8 @@ class Settings:
             YANDEX_SPEECHKIT_API_KEY=os.getenv("YANDEX_SPEECHKIT_API_KEY") or None,
             YANDEX_SPEECHKIT_FOLDER_ID=os.getenv("YANDEX_SPEECHKIT_FOLDER_ID") or None,
             YANDEX_SPEECHKIT_MODEL=(os.getenv("YANDEX_SPEECHKIT_MODEL") or "livetts").strip().lower(),
-            YANDEX_SPEECHKIT_VOICE=(os.getenv("YANDEX_SPEECHKIT_VOICE") or "denis").strip(),
-            YANDEX_SPEECHKIT_ROLE=(os.getenv("YANDEX_SPEECHKIT_ROLE") or "casual").strip(),
+            YANDEX_SPEECHKIT_VOICE=(os.getenv("YANDEX_SPEECHKIT_VOICE") or "vasily").strip(),
+            YANDEX_SPEECHKIT_ROLE=(os.getenv("YANDEX_SPEECHKIT_ROLE") or "sales").strip(),
             YANDEX_SPEECHKIT_SPEED=(os.getenv("YANDEX_SPEECHKIT_SPEED") or "1.04").strip(),
             YOUTUBE_POSTING_ENABLED=os.getenv("YOUTUBE_POSTING_ENABLED", "false").lower() in ("true", "1", "yes"),
             YOUTUBE_CLIENT_ID=os.getenv("YOUTUBE_CLIENT_ID") or None,

@@ -196,7 +196,7 @@ class ShortsPublisher:
         folder_id: Optional[str] = None,
     ) -> bytes:
         """Синхронный запрос к Yandex SpeechKit v3 (LiveTTS / General) -> 48kHz 16-bit mono PCM."""
-        hints = [{"voice": voice or "denis"}]
+        hints = [{"voice": voice or "vasily"}]
         if role:
             hints.append({"role": role})
         if model != "livetts" and speed and abs(float(speed) - 1.0) > 0.01:
@@ -291,8 +291,8 @@ class ShortsPublisher:
 
         api_key = (getattr(self.settings, "YANDEX_SPEECHKIT_API_KEY", None) or os.getenv("YANDEX_SPEECHKIT_API_KEY") or "").strip()
         folder_id = (getattr(self.settings, "YANDEX_SPEECHKIT_FOLDER_ID", None) or os.getenv("YANDEX_SPEECHKIT_FOLDER_ID") or "").strip() or None
-        from .shorts_quality import VOICE
-        sk_model, sk_voice, sk_role = "livetts", VOICE, "casual"
+        from .shorts_quality import PROFILE
+        sk_voice, sk_model, sk_role, _ = PROFILE
         try:
             sk_speed = float(getattr(self.settings, "YANDEX_SPEECHKIT_SPEED", None) or os.getenv("YANDEX_SPEECHKIT_SPEED") or 1.04)
         except Exception:
@@ -386,7 +386,7 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
                     "+".join(sorted(versions)), sk_model, sk_voice, sk_role, total_duration
                 )
             except Exception as e:
-                raise RuntimeError("Denis synthesis failed") from e
+                raise RuntimeError("Vasily synthesis failed") from e
         if not synthesized:
             raise RuntimeError("Missing SpeechKit key")
 

@@ -4,6 +4,41 @@ from bot.services import shorts_director as d, shorts_writer as w
 from bot.services.evening_delivery import ranked
 
 
+def test_vasily_block_timing_and_cache(tmp_path):
+    import wave
+    calls = []
+    pcm = b"\x01\x04" * 48000
+    def synth(line, profile):
+        assert profile == ("vasily", "livetts", "sales", 1)
+        calls.append(line)
+        return pcm
+
+    prepare = d.narration(synth)
+    beats = [dict(speech=t) for t in ("Один.", "Два.", "Три.", "Четыре.")]
+    clips = prepare(beats)
+    prepare([*beats[:-1], dict(speech="Пять.")])
+    assert calls == ["Один. Два.", "Три. Четыре.", "Три. Пять."]
+    path = tmp_path / "voice.wav"
+    assert len(d.dub(beats, path, clips)) == 4
+    with wave.open(str(path), "rb") as stream:
+        assert stream.readframes(stream.getnframes()) == pcm + bytes(210*96) + pcm
+
+
+def test_vasily_only_splits_provider_length_errors():
+    def synth(line, profile):
+        if " " in line:
+            raise RuntimeError("SpeechKit v3 HTTP 400: Too long text")
+        if line == "Ошибка":
+            raise RuntimeError("Unauthorized")
+        return bytes(96000)
+
+    prepare = d.narration(synth)
+    beats = [dict(speech=t) for t in ("Один", "Два", "Три", "Четыре")]
+    assert len(prepare(beats)) == 4
+    with pytest.raises(RuntimeError, match="Unauthorized"):
+        prepare([*beats[:-1], dict(speech="Ошибка")])
+
+
 def test_cost():
     assert w.price(dict(prompt_tokens=300, completion_tokens=100), False) == pytest.approx(.000105)
 
@@ -194,13 +229,13 @@ def test_telegram_edition(monkeypatch, tmp_path):
     monkeypatch.setenv("SHORTS_HOST", "filipp")
     monkeypatch.setenv("YANDEX_SPEECHKIT_VOICE", "filipp")
     def speak(line, profile):
-        assert profile[:3] == ("denis", "livetts", "casual")
+        assert profile == ("vasily", "livetts", "sales", 1)
         calls.append(line)
-        return b"a"
+        return bytes(96000)
     monkeypatch.setattr(evening_trailer, "speech_kit", speak)
     videos = {}
     def render(source, title, beats, target, synth, guide=False, **kwargs):
-        videos[target] = (guide, [synth(b["speech"]) for b in beats])
+        videos[target] = (guide, synth)
     monkeypatch.setattr(d, "produce", render)
     assert d.direct({"overview":"Фильм", "title":"Кит"}, None, "generic", "tg")
     assert not videos["generic"][0] and videos["tg"][0]

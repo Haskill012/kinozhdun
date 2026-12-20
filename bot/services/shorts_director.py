@@ -14,6 +14,8 @@ def delivery(voice, tone):
     speed = {"quiet": .97, "tense": .94, "curious": 1.01, "urgent": 1.10, "warm": 1.03}[tone]
     if voice == "filipp":
         return voice, "general", "", speed
+    if voice == "vasily":
+        return voice, "livetts", "sales", 1
     roles = {"irina": "narrator", "denis": "casual", "sofia": "casual"}
     return voice, "livetts", roles[voice], 1
 
@@ -120,6 +122,65 @@ def perform(line, voice, tone, synth):
                           input=trim_edges(best), stdout=subprocess.PIPE, check=True, timeout=15).stdout
 
 
+def split_block(pcm, lines):
+    """Estimate caption boundaries near quiet frames without cutting audio or adding pauses."""
+    import numpy as np
+    if len(pcm) < 9600 * len(lines) or len(pcm) % 2:
+        raise ValueError("Incomplete LiveTTS block")
+    samples = np.frombuffer(pcm, dtype="<i2")
+    n = len(samples) // 480
+    energy = samples[:n*480].reshape(-1, 480).std(axis=1)
+    silence = np.convolve(energy, np.ones(7)/7, "same")
+    weights = np.array([len(line)+5 for line in lines])
+    durations = n * weights / weights.sum()
+    # Jointly align all phrases, so two subtitles never select the same pause.
+    prev, cost, path = np.array([0]), np.array([0.]), []
+    for i, end in enumerate(np.cumsum(durations)[:-1]):
+        frames = np.arange(max(5, int(end)-120), min(n-5, int(end)+121))
+        delta = frames[:, None] - prev[None, :]
+        scores = cost + ((delta-durations[i])/34)**2 + (delta < 30)*1e4
+        best = scores.argmin(axis=1)
+        cost = scores.min(axis=1) + ((frames-end)/90)**2 + 3*np.log1p(silence[frames]/38)
+        path.append((frames, best))
+        prev = frames
+    cuts = [len(pcm)]
+    j = cost.argmin()
+    for frames, best in reversed(path):
+        cuts.insert(0, int(frames[j])*960)
+        j = best[j]
+    edges = [0, *cuts]
+    if any(b-a < 4800 for a, b in zip(edges, cuts)):
+        raise ValueError("Invalid LiveTTS timing")
+    return [pcm[a:b] for a, b in zip(edges, cuts)]
+
+
+def narration(synth):
+    """One voice per export. Reuse unchanged paragraphs across Scenora versions."""
+    from .shorts_quality import PROFILE
+
+    @lru_cache(maxsize=24)
+    def block(lines):
+        try:
+            pcm = trim_edges(synth(" ".join(lines), profile=PROFILE))
+        except RuntimeError as exc:
+            if len(lines) == 1 or "too long text" not in str(exc).lower():
+                raise
+            mid = len(lines)//2
+            return block(lines[:mid]) + block(lines[mid:])
+        return split_block(pcm, lines)
+
+    def prepare(beats):
+        lines = tuple(b["speech"] for b in beats)
+        mid = max(1, len(lines)//2)
+        clips = list(block(lines[:mid]))
+        if lines[mid:]:
+            clips[-1] += bytes(210*96)
+            clips.extend(block(lines[mid:]))
+        return clips
+
+    return prepare
+
+
 def direct(facts, source, target, telegram=None):
     from .shorts_writer import enabled, reviewed
     from .evening_trailer import speech_kit
@@ -134,27 +195,18 @@ def direct(facts, source, target, telegram=None):
             except (KeyError, RuntimeError, ValueError, OSError, TypeError) as error:
                 logging.getLogger(__name__).warning("Optional credits unavailable: %s", type(error).__name__)
         beats = reviewed(facts)
-        from .shorts_quality import VOICE
-        voice = VOICE
         assets = dict(logo=logo, rating=rating)
-        tones = {b["speech"]: b.get("tone", "warm") for b in beats}
-        tones[beats[-1]["speech"]] = "warm"
-        if "?" in beats[0]["speech"]:
-            tones[beats[0]["speech"]] = "curious"
-
-        @lru_cache(maxsize=12)
-        def speak(line):
-            return perform(line, voice, tones.get(line, "warm"), speech_kit)
-
-        produce(source, facts["title"], beats, target, synth=speak, **assets)
+        speak = narration(speech_kit)
+        produce(source, facts["title"], beats, target, synth=speak(beats), **assets)
         if telegram:
             line = ("Введи название в КиноЖдуне и нажми «Следить за продолжением». Бот сообщит, когда выйдет новая серия."
                     if facts.get("format") == "tv" else
                     "Введи название в КиноЖдуне и нажми «Следить за премьерой». Бот напомнит о выходе фильма.")
             last = dict(speech=line, shot="wide", tone="warm")
             try:
-                produce(source, facts["title"], [*beats[:-1], last], telegram,
-                        synth=speak, guide=True, series=facts.get("format") == "tv", **assets)
+                variant = [*beats[:-1], last]
+                produce(source, facts["title"], variant, telegram,
+                        synth=speak(variant), guide=True, series=facts.get("format") == "tv", **assets)
             except Exception as error:
                 logging.getLogger(__name__).warning("Telegram guide fallback: %s", type(error).__name__)
         return True
@@ -297,9 +349,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 def dub(beats, path, synth):
     words, pcm = [], bytearray()
-    for beat in beats:
+    continuous = isinstance(synth, list)
+    for index, beat in enumerate(beats):
         line = beat["speech"]
-        audio = synth(line)
+        audio = synth[index] if continuous else synth(line)
         if len(audio) < 4800:
             raise ValueError("Empty speech")
         tokens = line.split()
@@ -311,6 +364,8 @@ def dub(beats, path, synth):
             words.append((offset, length, token))
             offset += length
         pcm.extend(audio)
+        if continuous:
+            continue
         gap_ms = {"tense": 440, "urgent": 90, "curious": 390, "quiet": 260}.get(beat.get("tone"), 170)
         if beat.get("tone") == "curious" and "," in line and line.endswith("?"):
             gap_ms = 490

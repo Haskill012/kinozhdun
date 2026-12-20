@@ -3,7 +3,6 @@ import json
 import logging
 import re
 from datetime import date, datetime, timedelta
-from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.request import Request
@@ -150,7 +149,7 @@ def editorial(facts):
         raise ValueError("No viable hooks")
     task = """Выбери сильнейший заход из finalists. Следуй direction. Источники только overview,
     title, cast, directors, creators. Не добавляй факты из recent_scripts. Избегай их речевых конструкций.
-    Ровно десять коротких фраз, суммарно 86–96 слов. По 3–14 слов. Первая до восьми слов.
+    Ровно десять коротких фраз, суммарно 62–72 слов. По 3–14 слов. Первая до восьми слов.
     Живая речь друга. Название произнеси один раз. Без дат, номеров серий, актёрских ролей,
     обещаний о будущем сюжете или неподтверждённых деталей. Числа только словами.
     Перед кульминацией короткий вопрос с запятой (сначала действие, затем ставка), tone curious.
@@ -159,6 +158,7 @@ def editorial(facts):
     подписаться с конкретной пользой. Начни её с жанра или конкретной пользы. Не начинай с «Подпишись, чтобы».
     shot по смыслу каждой фразы: action, wide, dark или face.
     JSON {"beats":[{"speech":"фраза","tone":"urgent","shot":"action"}]}."""
+    task += "\n" + writer.STYLE
     draft, usage = ask(task, data)
     calls.append(usage)
     for _ in range(5):
@@ -210,25 +210,22 @@ def render(item, trailer, work, today):
         beats[-2] = dict(speech=f"{subject} {day.day} {month}.", shot="wide", tone="warm")
     elif item.get("release_date"):
         notes = [(.4, 8, f"ФИЛЬМ   /   {item['release_date'][:4]}")]
-    tones = {b["speech"]: b["tone"] for b in beats}
-
-    @lru_cache(maxsize=16)
-    def speak(line):
-        return director.perform(line, quality.VOICE, tones.get(line, "warm"), video.speech_kit)
-
-    options = dict(synth=speak, section=SECTIONS[mode], notes=notes,
+    speak = director.narration(video.speech_kit)
+    clips = speak(beats)
+    options = dict(section=SECTIONS[mode], notes=notes,
                    logo=fetch_mark(item), rating=rating_for(item, today))
-    seconds = sum(len(speak(b["speech"]))/96000 for b in beats)
-    if not 22 <= seconds <= 52:
+    seconds = sum(map(len, clips))/96000
+    if not 17 <= seconds <= 52:
         raise ValueError(f"Voice duration {seconds:.1f}s")
     target = work/"video.mp4"
-    director.produce(trailer, item["title"], beats, target, **options)
+    director.produce(trailer, item["title"], beats, target, synth=clips, **options)
     if not ShortsPublisher.validate_short(target):
         raise ValueError("Invalid magazine video")
     if event:
         guide = work/"telegram.mp4"
         last = dict(speech=GUIDE, shot="wide", tone="warm")
-        director.produce(trailer, item["title"], [*beats[:-1], last], guide,
+        variant = [*beats[:-1], last]
+        director.produce(trailer, item["title"], variant, guide, synth=speak(variant),
                          guide=True, series=True, **options)
         if not ShortsPublisher.validate_short(guide):
             raise ValueError("Invalid Scenora guide")
@@ -303,7 +300,7 @@ def prepare(folder, mode, seen, recent, today):
 
 
 def slot(day, mode):
-    version = "-denis-v1"
+    version = "-vasily-v1"
     return Path("/app/output/.magazine") / f"{day:%Y%m%d}-{mode}{version}"
 
 

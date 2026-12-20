@@ -46,6 +46,9 @@ def api_key():
     return Path(path).read_text(encoding="ascii").strip() if path else os.getenv("DEEPSEEK_API_KEY")
 
 
+STYLE = "Пиши так, будто рассказываешь другу про кино. Короткие фразы, живые вопросы, конкретная деталь и лёгкая ирония, где уместно. Два связных абзаца с естественными паузами. Не повторяй один и тот же заход. Без пафоса."
+
+
 def write(facts, key=None, draft=None, angle=None, *, polish=False, feedback=()):
     key = key or api_key()
     if not key:
@@ -116,6 +119,7 @@ tense для паузы, urgent для действия, warm для пригл�
 Если есть feedback, исправь именно отмеченные места. Сохрани прочие удачные фразы дословно.
 Проверь замечания в feedback. Верни review, verified и ровно шесть исправленных beats."""
         facts["feedback"] = list(feedback)
+    prompt += "\n" + STYLE
     body = dict(model="deepseek-flash", thinking={"type": "disabled"},
                 response_format={"type": "json_object"}, max_tokens=3200 if polish else 1300,
                 messages=[{"role": "system", "content": prompt},

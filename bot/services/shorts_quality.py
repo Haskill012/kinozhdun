@@ -1,9 +1,10 @@
-"""Bind an approved DeepSeek/Denis export to its exact bytes and TMDB title."""
+"""Bind an approved DeepSeek/Vasily export to its exact bytes and TMDB title."""
 import hashlib
 import json
 from pathlib import Path
 
-VOICE = "denis"
+VOICE = "vasily"
+PROFILE = (VOICE, "livetts", "sales", 1)
 FORMATS = {"premiere", "news", "story"}
 
 

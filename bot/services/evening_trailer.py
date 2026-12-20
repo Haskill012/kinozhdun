@@ -73,8 +73,8 @@ def speech_kit(text, *, profile=None):
     key = os.environ.get("YANDEX_SPEECHKIT_API_KEY")
     if not key:
         raise ValueError("Set YANDEX_SPEECHKIT_API_KEY or supply --speech-directory for this card.")
-    from .shorts_quality import VOICE
-    voice, model, role, speed = profile or (VOICE, "livetts", "casual", 1)
+    from .shorts_quality import PROFILE
+    voice, model, role, speed = profile or PROFILE
     hints = [{"voice": voice}]
     if role:
         hints.append({"role": role})
