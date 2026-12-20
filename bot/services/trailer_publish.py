@@ -9,12 +9,15 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import hashlib
 import html
 import json
 import logging
 import os
+import secrets
 import subprocess
+import time
 from pathlib import Path
 
 from aiogram import Bot
@@ -66,6 +69,198 @@ def _vk_plain_caption(report: dict) -> str:
             f"#трейлер #кинождун #кино")
 
 
+VK_ID_AUTH_URL = "https://id.vk.ru/authorize"
+VK_ID_TOKEN_URL = "https://id.vk.ru/oauth2/auth"
+VK_ID_REDIRECT_URI = "https://oauth.vk.com/blank.html"
+VK_ID_SCOPES = "video,wall,photos"
+
+
+def _vk_client_id() -> str:
+    return os.getenv("VK_ID_CLIENT_ID", "54807565").strip()
+
+
+def _vk_token_path() -> Path:
+    return Path(os.getenv("VK_USER_TOKEN_FILE", str(ROOT / "data" / "vk_user_tokens.json")))
+
+
+def _vk_pending_path() -> Path:
+    return _vk_token_path().with_name("vk_oauth_pending.json")
+
+
+def _vk_save_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        os.chmod(temp, 0o600)
+    except OSError:
+        pass
+    temp.replace(path)
+
+
+def _vk_load_tokens() -> dict:
+    try:
+        return json.loads(_vk_token_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def vk_auth_url() -> str:
+    """Сгенерировать PKCE-ссылку VK ID и сохранить code_verifier/state."""
+    from urllib.parse import urlencode
+
+    verifier = base64.urlsafe_b64encode(secrets.token_bytes(48)).rstrip(b"=").decode()
+    challenge = base64.urlsafe_b64encode(
+        hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode()
+    state = secrets.token_urlsafe(32)
+    _vk_save_json(_vk_pending_path(),
+                  {"code_verifier": verifier, "state": state, "created_at": time.time()})
+    query = urlencode({
+        "response_type": "code",
+        "client_id": _vk_client_id(),
+        "redirect_uri": VK_ID_REDIRECT_URI,
+        "state": state,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+        "scope": VK_ID_SCOPES,
+    })
+    return f"{VK_ID_AUTH_URL}?{query}"
+
+
+def parse_vk_redirect(value: str) -> dict:
+    """Достать code/state/device_id из redirect-URL (query или payload во фрагменте)."""
+    from urllib.parse import parse_qs, unquote, urlsplit
+
+    parts = urlsplit(value.strip())
+    found: dict = {}
+    for chunk in (parts.query, parts.fragment):
+        if chunk:
+            for key, vals in parse_qs(chunk).items():
+                found.setdefault(key, vals[0])
+    payload = found.get("payload")
+    if payload:
+        data = None
+        for attempt in (payload, unquote(payload)):
+            try:
+                data = json.loads(attempt)
+                break
+            except ValueError:
+                continue
+        if data is None:
+            try:
+                raw = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
+                data = json.loads(raw)
+            except (ValueError, UnicodeDecodeError):
+                data = None
+        if isinstance(data, dict):
+            for key in ("code", "state", "device_id"):
+                if data.get(key):
+                    found[key] = str(data[key])
+    return {"code": found.get("code"), "state": found.get("state"),
+            "device_id": found.get("device_id")}
+
+
+async def _vk_id_post(form: dict) -> dict:
+    import aiohttp
+
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as http:
+        async with http.post(VK_ID_TOKEN_URL, data=form) as response:
+            text = await response.text()
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise RuntimeError(f"VK ID: неожиданный ответ {text[:300]}")
+    if data.get("error"):
+        raise RuntimeError(f"VK ID error: {data.get('error')} — {data.get('error_description', '')}")
+    if not data.get("access_token"):
+        raise RuntimeError(f"VK ID: нет access_token в ответе {text[:300]}")
+    return data
+
+
+def _vk_summary(tokens: dict) -> dict:
+    return {key: value for key, value in tokens.items()
+            if key not in ("access_token", "refresh_token")}
+
+
+async def vk_exchange_code(value: str) -> dict:
+    """Обменять redirect-URL (code) на access_token + refresh_token."""
+    parsed = parse_vk_redirect(value)
+    pending_path = _vk_pending_path()
+    try:
+        pending = json.loads(pending_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise RuntimeError("Нет pending-файла авторизации — сначала сгенерируй --vk-auth-url")
+    if not parsed.get("code") or not parsed.get("device_id"):
+        raise ValueError("В ссылке нет code/device_id")
+    if parsed.get("state") != pending.get("state"):
+        raise ValueError("state не совпадает с сохранённым")
+    data = await _vk_id_post({
+        "grant_type": "authorization_code",
+        "code": parsed["code"],
+        "code_verifier": pending["code_verifier"],
+        "redirect_uri": VK_ID_REDIRECT_URI,
+        "client_id": _vk_client_id(),
+        "device_id": parsed["device_id"],
+        "state": pending["state"],
+    })
+    expires_in = int(data.get("expires_in") or 0)
+    tokens = {
+        "access_token": data["access_token"],
+        "refresh_token": data.get("refresh_token"),
+        "expires_at": time.time() + (expires_in or 3600),
+        "device_id": parsed["device_id"],
+        "user_id": data.get("user_id"),
+        "scope": data.get("scope"),
+        "updated_at": time.time(),
+    }
+    _vk_save_json(_vk_token_path(), tokens)
+    pending_path.unlink(missing_ok=True)
+    return _vk_summary(tokens)
+
+
+async def vk_refresh_tokens() -> dict:
+    """Обновить access_token по refresh_token (ротация: старый refresh становится недействителен)."""
+    tokens = _vk_load_tokens()
+    if not tokens.get("refresh_token"):
+        raise RuntimeError("Нет refresh_token — сначала пройди --vk-auth-url / --vk-auth-code")
+    data = await _vk_id_post({
+        "grant_type": "refresh_token",
+        "refresh_token": tokens["refresh_token"],
+        "client_id": _vk_client_id(),
+        "device_id": tokens.get("device_id", ""),
+        "state": secrets.token_urlsafe(32),
+    })
+    expires_in = int(data.get("expires_in") or 0)
+    new_tokens = {
+        "access_token": data["access_token"],
+        "refresh_token": data.get("refresh_token") or tokens["refresh_token"],
+        "expires_at": time.time() + (expires_in or 3600),
+        "device_id": tokens.get("device_id", ""),
+        "user_id": data.get("user_id") or tokens.get("user_id"),
+        "scope": data.get("scope") or tokens.get("scope"),
+        "updated_at": time.time(),
+    }
+    _vk_save_json(_vk_token_path(), new_tokens)
+    return _vk_summary(new_tokens)
+
+
+async def vk_access_token(settings=None) -> str:
+    """Действующий access_token: из файла (с авто-refresh) или env VK_USER_TOKEN."""
+    tokens = _vk_load_tokens()
+    if tokens.get("access_token"):
+        if float(tokens.get("expires_at") or 0) - time.time() > 120:
+            return tokens["access_token"]
+        if tokens.get("refresh_token"):
+            try:
+                await vk_refresh_tokens()
+                tokens = _vk_load_tokens()
+                return tokens["access_token"]
+            except Exception as error:  # noqa: BLE001
+                logger.warning("VK ID refresh не удался: %s", error)
+    return ((getattr(settings, "VK_USER_TOKEN", None) if settings else None)
+            or os.getenv("VK_USER_TOKEN") or "").strip()
+
+
 async def publish_trailer_vk(post_id: int, session_factory, settings) -> dict | None:
     """Загрузить трейлер в VK Видео сообщества и опубликовать запись на стене.
 
@@ -77,8 +272,7 @@ async def publish_trailer_vk(post_id: int, session_factory, settings) -> dict | 
     from bot.db.repositories import Repository
     from bot.services.vk_client import VKClient
 
-    user_token = (getattr(settings, "VK_USER_TOKEN", None)
-                  or os.getenv("VK_USER_TOKEN") or "").strip()
+    user_token = await vk_access_token(settings)
     group_id = getattr(settings, "VK_GROUP_ID", None) or int(os.getenv("VK_GROUP_ID") or 0)
     if not user_token or not group_id:
         logger.info("VK Video: VK_USER_TOKEN или VK_GROUP_ID не заданы")
@@ -349,8 +543,25 @@ def main() -> None:
                         help="опубликовать конкретный пост из очереди")
     parser.add_argument("--vk-post-id", type=int, default=None,
                         help="загрузить трейлер существующего поста в VK Video")
+    parser.add_argument("--vk-auth-url", action="store_true",
+                        help="сгенерировать PKCE-ссылку VK ID для авторизации")
+    parser.add_argument("--vk-auth-code", default=None,
+                        help="обменять redirect-URL после входа VK ID на токены")
+    parser.add_argument("--vk-refresh", action="store_true",
+                        help="принудительно обновить VK ID access_token по refresh_token")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
+    if args.vk_auth_url:
+        print(vk_auth_url(), flush=True)
+        return
+    if args.vk_auth_code is not None:
+        summary = asyncio.run(vk_exchange_code(args.vk_auth_code))
+        print("VK ID tokens saved: " + json.dumps(summary, ensure_ascii=False), flush=True)
+        return
+    if args.vk_refresh:
+        summary = asyncio.run(vk_refresh_tokens())
+        print("VK ID refreshed: " + json.dumps(summary, ensure_ascii=False), flush=True)
+        return
     if args.vk_post_id is not None:
         from bot.config import Settings
         from bot.db.engine import create_db_engine, get_session_factory
