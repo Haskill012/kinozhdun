@@ -191,7 +191,13 @@ def test_telegram_edition(monkeypatch, tmp_path):
     monkeypatch.setattr(w, "enabled", lambda: True)
     monkeypatch.setattr(w, "reviewed", lambda facts: [{"speech": "Завязка"}, {"speech": "Финал"}])
     calls = []
-    monkeypatch.setattr(evening_trailer, "speech_kit", lambda line, profile: calls.append(line) or b"a")
+    monkeypatch.setenv("SHORTS_HOST", "filipp")
+    monkeypatch.setenv("YANDEX_SPEECHKIT_VOICE", "filipp")
+    def speak(line, profile):
+        assert profile[:3] == ("denis", "livetts", "casual")
+        calls.append(line)
+        return b"a"
+    monkeypatch.setattr(evening_trailer, "speech_kit", speak)
     videos = {}
     def render(source, title, beats, target, synth, guide=False, **kwargs):
         videos[target] = (guide, [synth(b["speech"]) for b in beats])

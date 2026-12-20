@@ -122,6 +122,27 @@ class ServiceRegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await publisher.publish_post_by_id(ident))
         self.assertEqual(self.bot.send_message.await_count,1)
 
+    async def test_unverified_short_never_leaves_server(self):
+        async with self.factory() as session:
+            post = await Repository(session).create_channel_post(
+                "Old", "old-short", "premiere", tmdb_id=42, media_type="movie",
+                post_type="premiere", post_text="Old", status="pending",
+            )
+            await session.commit()
+            ident = post.id
+        publisher = ChannelPublisher(self.factory, self.settings, self.bot)
+        publisher._send_post_to_telegram = AsyncMock()
+        shorts = MagicMock()
+        shorts.distribute_all_channels = AsyncMock()
+        path = Path(self.tmp.name) / "old.mp4"
+        path.write_bytes(b"filipp")
+        with patch("bot.services.shorts_publisher.ShortsPublisher", return_value=shorts):
+            self.assertFalse(await publisher.publish_post_by_id(ident, prepared_video=path))
+        publisher._send_post_to_telegram.assert_not_awaited()
+        shorts.distribute_all_channels.assert_not_awaited()
+        async with self.factory() as session:
+            self.assertEqual((await Repository(session).get_channel_post(ident)).status, "generation_failed")
+
     async def test_telegram_failure_still_distributes_a_ready_short_once(self):
         async with self.factory() as session:
             post = await Repository(session).create_channel_post(
@@ -136,7 +157,8 @@ class ServiceRegressionTests(unittest.IsolatedAsyncioTestCase):
         shorts.is_premiere_event.return_value = True
         shorts.ensure_short_for_post = AsyncMock(return_value=Path("ready.mp4"))
         shorts.distribute_all_channels = AsyncMock(return_value={"instagram_media_id": "123"})
-        with patch("bot.services.shorts_publisher.ShortsPublisher", return_value=shorts):
+        with patch("bot.services.shorts_publisher.ShortsPublisher", return_value=shorts), \
+                patch("bot.services.shorts_quality.approved", return_value=True):
             self.assertFalse(await publisher.publish_post_by_id(ident))
             self.assertFalse(await publisher.publish_post_by_id(ident))
         publisher._send_post_to_telegram.assert_awaited_once()

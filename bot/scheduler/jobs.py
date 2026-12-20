@@ -234,30 +234,34 @@ async def daily_shorts_job(
     logger.info("Запуск ежедневной генерации премьерного шортса...")
     try:
         publisher = ChannelPublisher(session_factory, settings, bot, tmdb_client=tmdb_client)
+        from bot.services.shorts_writer import enabled
+        if not enabled():
+            logger.error("Шортс пропущен: DeepSeek или режиссёр недоступен.")
+            return
         from bot.services.shorts_slot import publish_reserved_slot
         reserved, post = await publish_reserved_slot(publisher)
         if reserved:
             logger.info("Результат зарезервированного слота: %s", getattr(post, "status", None))
             return
-        from bot.services.shorts_writer import enabled, rubric
-        if edition and enabled():
+        if edition:
             from bot.services.evening_delivery import publish_evening_short
             post = await publish_evening_short(publisher, edition=edition)
             logger.info("Выпуск %s: %s", edition, getattr(post, "status", "не подготовлен"))
             return
-        post = None if enabled() and rubric() != "premiere" else await publisher.create_daily_premiere_short()
-        if post is None or post.status != "published":
+        post = await publisher.create_daily_premiere_short()
+        # Never replace a post after any delivery attempt (including uncertain transport failures).
+        if post is None or post.status == "generation_failed":
             if post is not None:
                 logger.warning(
                     "Премьерный шортс #%s не опубликован (статус: %s), запускаю резервный сценарий.",
                     post.id, post.status,
                 )
             from bot.services.evening_delivery import publish_evening_short
-            post = await publish_evening_short(publisher)
+            post = await publish_evening_short(publisher, edition="morning")
         if post and post.status == "published":
             logger.info(f"Ежедневный шортс успешно сформирован и опубликован (ID: {post.id}, тайтл: «{post.title}»).")
         elif post:
-            logger.error("Шортс #%s не опубликован (статус: %s).", post.id, post.status)
+            logger.warning("Шортс #%s завершён со статусом %s, повторная отправка запрещена.", post.id, post.status)
         else:
             logger.info("Кандидатов для ежедневного шортса не найдено или шортс на сегодня уже опубликован.")
     except Exception as e:

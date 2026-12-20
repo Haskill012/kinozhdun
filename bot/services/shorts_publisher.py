@@ -75,11 +75,6 @@ try:
 except Exception:
     FFMPEG_EXE = shutil.which("ffmpeg") or "ffmpeg"
 
-try:
-    import edge_tts
-except Exception:
-    edge_tts = None
-
 
 def format_ass_time(sec: float) -> str:
     h = int(sec // 3600)
@@ -290,19 +285,14 @@ class ShortsPublisher:
     async def generate_narration_and_subtitles(
         self, script_sentences: list[dict[str, Any]], work_dir: Path
     ) -> tuple[Path, Path, float]:
-        """Синтезирует дикторский голос (SpeechKit v3 LiveTTS с '+' ударениями или fallback edge-tts) и строит точные ASS субтитры."""
-        mp3_path = work_dir / "voice.mp3"
+        """Синтезирует дикторский голос (SpeechKit v3 LiveTTS с '+' ударениями) и строит точные ASS субтитры."""
         wav_path = work_dir / "voice.wav"
         mono_wav = work_dir / "voice_mono.wav"
 
         api_key = (getattr(self.settings, "YANDEX_SPEECHKIT_API_KEY", None) or os.getenv("YANDEX_SPEECHKIT_API_KEY") or "").strip()
         folder_id = (getattr(self.settings, "YANDEX_SPEECHKIT_FOLDER_ID", None) or os.getenv("YANDEX_SPEECHKIT_FOLDER_ID") or "").strip() or None
-        sk_model = (getattr(self.settings, "YANDEX_SPEECHKIT_MODEL", None) or os.getenv("YANDEX_SPEECHKIT_MODEL") or "livetts").strip().lower()
-        sk_voice = (getattr(self.settings, "YANDEX_SPEECHKIT_VOICE", None) or os.getenv("YANDEX_SPEECHKIT_VOICE") or ("denis" if sk_model == "livetts" else "ermil")).strip()
-        sk_role = (getattr(self.settings, "YANDEX_SPEECHKIT_ROLE", None) or os.getenv("YANDEX_SPEECHKIT_ROLE") or ("casual" if sk_model == "livetts" else "good")).strip()
-        if sk_voice == "filipp":
-            # Filipp is available on General and supports no role hint.
-            sk_model, sk_role = "general", ""
+        from .shorts_quality import VOICE
+        sk_model, sk_voice, sk_role = "livetts", VOICE, "casual"
         try:
             sk_speed = float(getattr(self.settings, "YANDEX_SPEECHKIT_SPEED", None) or os.getenv("YANDEX_SPEECHKIT_SPEED") or 1.04)
         except Exception:
@@ -348,38 +338,13 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
                     main_hl = item.get("highlight") or (cards[0].get("highlight") if cards else "")
                     tts_text = prepare_tts_text(tts_text_raw, use_plus=True, highlight=main_hl)
 
-                    pcm = None
-                    last_err = None
-
-                    # 1. Попытка через SpeechKit v3 (LiveTTS / General)
-                    try:
-                        pcm = await asyncio.to_thread(
-                            self._synthesize_speechkit_v3_pcm_sync,
-                            tts_text, api_key, sk_model, sk_voice, sk_role, sk_speed, folder_id
-                        )
-                        if pcm:
-                            versions.add("v3")
-                    except Exception as e_v3:
-                        last_err = e_v3
-                        logger.warning("SpeechKit v3 блок #%s не удался (%s), пробуем v1", idx, e_v3)
-
-                    # 2. Резервная попытка через SpeechKit v1
+                    pcm = await asyncio.to_thread(
+                        self._synthesize_speechkit_v3_pcm_sync,
+                        tts_text, api_key, sk_model, sk_voice, sk_role, sk_speed, folder_id
+                    )
                     if not pcm:
-                        try:
-                            v1_voice = "ermil" if sk_voice == "denis" else sk_voice
-                            v1_emotion = "good" if sk_role in ("casual", "narrator", "sales") else sk_role
-                            pcm = await asyncio.to_thread(
-                                self._synthesize_speechkit_v1_pcm_sync,
-                                tts_text, api_key, v1_voice, v1_emotion, sk_speed, folder_id
-                            )
-                            if pcm:
-                                versions.add("v1")
-                        except Exception as e_v1:
-                            last_err = e_v1
-                            logger.warning("SpeechKit v1 блок #%s не удался (%s)", idx, e_v1)
-
-                    if not pcm:
-                        raise RuntimeError(f"SpeechKit synthesis failed for block #{idx}: {last_err}")
+                        raise RuntimeError(f"SpeechKit synthesis failed for block #{idx}")
+                    versions.add("v3")
 
                     block_dur = len(pcm) / (48000 * 2)
 
@@ -421,70 +386,9 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
                     "+".join(sorted(versions)), sk_model, sk_voice, sk_role, total_duration
                 )
             except Exception as e:
-                logger.warning("Yandex SpeechKit синтез шортса завершился ошибкой (%s): %s. Переход на edge-tts fallback", type(e).__name__, e)
-
-        # Fallback на edge_tts при отсутствии ключа или сбое SpeechKit
+                raise RuntimeError("Denis synthesis failed") from e
         if not synthesized:
-            if edge_tts is None:
-                raise RuntimeError("Не удалось синтезировать через SpeechKit и не установлен edge_tts")
-
-            full_text = " ".join(s["text"] for s in script_sentences)
-            edge_text = prepare_tts_text(full_text, use_plus=False)
-            word_timings = []
-            last_err = None
-            for attempt in range(6):
-                try:
-                    word_timings.clear()
-                    rate_val = "+8%" if attempt % 2 == 0 else "+0%"
-                    voice_val = "ru-RU-DmitryNeural" if attempt < 4 else "ru-RU-SvetlanaNeural"
-                    comm = edge_tts.Communicate(edge_text, voice_val, rate=rate_val)
-                    audio_written = 0
-                    with open(mp3_path, "wb") as f:
-                        async for chunk in comm.stream():
-                            if chunk["type"] == "audio":
-                                f.write(chunk["data"])
-                                audio_written += len(chunk["data"])
-                            elif chunk["type"] == "WordBoundary":
-                                word_timings.append({
-                                    "start": chunk["offset"] / 10_000_000,
-                                    "duration": chunk["duration"] / 10_000_000,
-                                    "text": chunk["text"],
-                                })
-                    if mp3_path.exists() and audio_written > 5000:
-                        logger.info("Озвучка шортса выполнена через edge-tts (%s): %s", voice_val, edge_text)
-                        break
-                except Exception as e:
-                    last_err = e
-                    await asyncio.sleep(1.5)
-            else:
-                raise RuntimeError(f"Edge TTS synthesis failed after 6 retries: {last_err}")
-
-            cmd = [FFMPEG_EXE, "-hide_banner", "-loglevel", "error", "-y", "-i", str(mp3_path), "-ar", "48000", "-ac", "2", str(wav_path)]
-            subprocess.run(cmd, check=True)
-
-            actual_voice_dur = self.get_media_duration(wav_path)
-            total_duration = (actual_voice_dur if actual_voice_dur > 1.0 else (word_timings[-1]["start"] + word_timings[-1]["duration"] if word_timings else 21.0)) + 0.6
-
-            speech_dur = max(1.0, total_duration - 0.6)
-            all_cards = []
-            for item in script_sentences:
-                cards = item.get("cards")
-                if not cards:
-                    cards = [{
-                        "line1": item.get("line1", ""),
-                        "line2": item.get("line2", ""),
-                        "highlight": item.get("highlight", ""),
-                    }]
-                all_cards.extend(cards)
-
-            weights = [max(1, len(c.get("line1", "") + " " + c.get("line2", ""))) for c in all_cards]
-            total_w = sum(weights) or 1
-            cursor = 0.0
-            sentence_timings = []
-            for c, w in zip(all_cards, weights):
-                seg_dur = speech_dur * (w / total_w)
-                sentence_timings.append((cursor, cursor + seg_dur, c))
-                cursor += seg_dur
+            raise RuntimeError("Missing SpeechKit key")
 
         # Формируем субтитры ASS с точными таймингами реплик
         events = []
@@ -710,12 +614,13 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
             return None
 
         target_path = self.get_short_cache_path(post)
-        if self.validate_short(target_path):
+        from . import shorts_quality as quality
+        if (quality.approved(target_path, post.media_type, post.tmdb_id, editions={"premiere"})
+                and self.validate_short(target_path)):
             logger.info("Найден готовый шортс в кэше: %s", target_path)
             return target_path
 
-        from bot.services.evening_trailer import render
-        from bot.services.premiere_trailer import HD_TRAILER_FORMAT, card_from_post
+        from bot.services.premiere_trailer import HD_TRAILER_FORMAT
 
         # Если шортса нет в кэше, скачиваем официальный видео-трейлер
         work_dir = self.output_root / f"gen_{post.id}"
@@ -811,7 +716,8 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
         telegram = work_dir / (uuid4().hex + ".preview")
         if not await asyncio.to_thread(direct, facts, trailer_raw, staged_path,
                                        telegram if os.getenv("SCENORA_GUIDE_ENABLED") == "1" else None):
-            await asyncio.to_thread(render, card_from_post(post), trailer_raw, staged_path, None)
+            logger.warning("Премьера #%s отклонена режиссёром, старый монтаж запрещён", post.id)
+            return None
         if not await asyncio.to_thread(self.validate_short, staged_path):
             logger.error("Экспорт шортса #%s не прошёл проверку", post.id)
             return None
@@ -831,7 +737,13 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
         if telegram.exists():
             import hashlib
             digest = hashlib.sha256(staged_path.read_bytes()).hexdigest()
-            telegram.replace(work_dir / (digest + ".telegram"))
+            variant = work_dir / (digest + ".telegram")
+            if not await asyncio.to_thread(self.validate_short, telegram):
+                return None
+            telegram.replace(variant)
+            quality.record(variant, "premiere", post.media_type, post.tmdb_id, guide=True)
+        quality.record(staged_path, "premiere", post.media_type, post.tmdb_id)
+        quality.receipt(staged_path).replace(quality.receipt(target_path))
         staged_path.replace(target_path)
         logger.info("Премьерный шортс сохранён: %s", target_path)
         return target_path

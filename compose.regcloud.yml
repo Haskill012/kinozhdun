@@ -60,6 +60,9 @@ services:
       SHORTS_YOUTUBE_SOURCE: 100.109.169.46
       SHORTS_DIRECTOR_ENABLED: "1"
       SHORTS_HOST: denis
+      YANDEX_SPEECHKIT_VOICE: denis
+      YANDEX_SPEECHKIT_MODEL: livetts
+      YANDEX_SPEECHKIT_ROLE: casual
       SCENORA_GUIDE_ENABLED: "1"
       SHORTS_KEY_FILE: /run/secrets/shorts-deepseek
       INSTAGRAM_FEED_USE_TMDB_IMAGES: "true"

@@ -12,7 +12,6 @@ import logging
 import os
 from pathlib import Path
 import shutil
-import subprocess
 from tempfile import TemporaryDirectory
 
 from aiogram import Bot
@@ -25,11 +24,10 @@ from bot.config import Settings
 from bot.db.engine import create_db_engine, get_session_factory
 from bot.db.models import ChannelPost
 from bot.db.repositories import Repository
-from bot.services import evening_trailer as video
+from bot.services import evening_trailer as video, shorts_quality as quality
 from bot.services.shorts_writer import enabled
 from bot.services.channel import ChannelPublisher
 from bot.services.shorts_publisher import ShortsPublisher
-from shared.audience import is_readable_title
 
 logger = logging.getLogger(__name__)
 EVENING = "evening_recommendation"
@@ -73,36 +71,6 @@ def ranked(stream, recent):
         yield item, url
 
 
-def render_candidate(work, seen, prefer, recent=()):
-    kinds = ("tv", "movie") if prefer == "tv" else ("movie", "tv")
-    for kind in kinds:
-        for item, url in ranked(video.automatic_candidates(work, kind, seen[kind]), recent):
-            if not is_readable_title(item["title"]):
-                continue
-            try:
-                card = video.from_tmdb(item)
-            except (ValueError, StopIteration):
-                continue
-            trailer = work / (url[-11:] + ".mp4")
-            if not video.download_trailer(url, trailer):
-                continue
-            target = work / "recommendation.mp4"
-            try:
-                from bot.services.shorts_director import direct
-                telegram = None
-                if (kind == "tv" and item.get("status") == "Returning Series"
-                        and os.getenv("SCENORA_GUIDE_ENABLED") == "1"):
-                    telegram = work / f"telegram-{item['id']}.mp4"
-                if not direct(dict(title=item["title"], overview=item["overview"], premiere=False,
-                                   format=kind, tmdb_id=item["id"]), trailer, target, telegram):
-                    video.render(card, trailer, target, None)
-            except (ValueError, subprocess.SubprocessError) as error:
-                logger.warning("Пропущен трейлер TMDB %s/%s (%s).", kind, item["id"], type(error).__name__)
-                continue
-            return item, card, url, target
-    return None
-
-
 def prepared_candidate(kind, tmdb_id, path):
     if not ShortsPublisher.validate_short(path):
         raise ValueError("Подготовленный ролик не прошёл проверку.")
@@ -132,13 +100,18 @@ async def publish_evening_short(publisher, prepared=None, *, reserved=None, manu
     short_root = shorts.output_root
     with TemporaryDirectory(dir=short_root.parent, prefix="evening-") as directory:
         work = Path(directory)
-        seen, prefer = await recommendation_history(publisher)
+        seen, _ = await recommendation_history(publisher)
         recent = await recent_titles(publisher) if enabled() else set()
+        if not (edition or prepared or reserved):
+            edition = "story"
         if edition:
             from . import magazine
             from datetime import datetime
             today = datetime.now(magazine.MSK).date()
+            # Morning must never consume the prepared 19:00 film.
             folder = magazine.slot(today, edition)
+            if edition == "morning":
+                edition = "story"
             manifest = folder/"magazine.json"
             result = None
             if manifest.is_file():
@@ -170,12 +143,19 @@ async def publish_evening_short(publisher, prepared=None, *, reserved=None, manu
                 return None
             result = item, data["card"], None, reserved / "video.mp4"
         else:
-            result = (await asyncio.to_thread(prepared_candidate, *prepared) if prepared else
-                      await asyncio.to_thread(render_candidate, work, seen, prefer, recent))
+            result = await asyncio.to_thread(prepared_candidate, *prepared)
         if result is None:
             return None
         item, card, trailer_url, path = result
         kind, tmdb_id = item["media_type"], int(item["id"])
+        editions = {card["edition"]} if card.get("edition") else {"news", "story"}
+        if not quality.approved(path, kind, tmdb_id, editions=editions):
+            logger.error("Рекомендация %s заблокирована до регистрации: неизвестный монтаж", tmdb_id)
+            return None
+        if reserved and data["telegram"] and not quality.approved(
+                reserved / "telegram.mp4", kind, tmdb_id, guide=True, editions=editions):
+            logger.error("Рекомендация %s заблокирована: неизвестная версия Telegram", tmdb_id)
+            return None
         title = item["title"]
         studio = card["studio"]
         overview = " ".join(item["overview"].split())
@@ -213,10 +193,15 @@ async def publish_evening_short(publisher, prepared=None, *, reserved=None, manu
             await publisher.publish_post_by_id(post.id, prepared_video=path, prepared_telegram=variant)
         else:
             await publisher.publish_post_by_id(post.id, prepared_video=path)
+        if not await asyncio.to_thread(quality.approved, path, kind, tmdb_id, editions=editions):
+            logger.error("Загрузка в сканеры заблокирована: нет подтверждения режиссёра #%s", post.id)
+            return None
         # Season marker zero is reserved for recommendation captions by the two uploaders.
         staged = work / "scanners.mp4"
         await asyncio.to_thread(shutil.copyfile, path, staged)
         short_root.mkdir(parents=True, exist_ok=True)
+        if quality.fingerprint(staged) != quality.fingerprint(path):
+            return None
         os.replace(staged, short_root / f"{kind}_{tmdb_id}_0_evening_{post.id}.mp4")
         async with publisher.session_factory() as session:
             return await Repository(session).get_channel_post(post.id)

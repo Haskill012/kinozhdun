@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 from shared.audience import is_readable_title
 from . import evening_trailer as video, shorts_director as director, shorts_writer as writer
+from . import shorts_quality as quality
 from .shorts_credits import fetch_mark, rating_for, talent
 
 LOG = logging.getLogger(__name__)
@@ -185,6 +186,7 @@ def editorial(facts):
             data["errors"] = str(error)
             if "реплика 10" in data["errors"]:
                 data["errors"] += " Измени первые три слова в последней фразе, поставь глагол подписки в конце."
+        LOG.warning("DeepSeek %s review %d: %.300s", facts["title"], len(calls), data["errors"])
     raise ValueError("Rejected magazine script: " + data["errors"])
 
 
@@ -212,7 +214,7 @@ def render(item, trailer, work, today):
 
     @lru_cache(maxsize=16)
     def speak(line):
-        return director.perform(line, "denis", tones.get(line, "warm"), video.speech_kit)
+        return director.perform(line, quality.VOICE, tones.get(line, "warm"), video.speech_kit)
 
     options = dict(synth=speak, section=SECTIONS[mode], notes=notes,
                    logo=fetch_mark(item), rating=rating_for(item, today))
@@ -230,6 +232,9 @@ def render(item, trailer, work, today):
                          guide=True, series=True, **options)
         if not ShortsPublisher.validate_short(guide):
             raise ValueError("Invalid Scenora guide")
+    quality.record(target, mode, item["media_type"], item["id"])
+    if event:
+        quality.record(guide, mode, item["media_type"], item["id"], guide=True)
     entry = {k: item.get(k) for k in ("title","id","media_type","overview","poster_path","event")}
     if event:
         entry["overview"] = event_text(event) + " (TMDB). " + entry["overview"]
@@ -277,7 +282,10 @@ def still_valid(data, today):
 def ready(folder, data):
     from .shorts_publisher import ShortsPublisher
     names = ["video.mp4", "telegram.mp4"] if data["telegram"] else ["video.mp4"]
-    return all(ShortsPublisher.validate_short(folder/name) for name in names)
+    item = data["item"]
+    return all(quality.approved(folder/name, item["media_type"], item["id"],
+                                guide=name == "telegram.mp4", editions={data["card"]["edition"]})
+               and ShortsPublisher.validate_short(folder/name) for name in names)
 
 
 def prepare(folder, mode, seen, recent, today):
@@ -295,7 +303,7 @@ def prepare(folder, mode, seen, recent, today):
 
 
 def slot(day, mode):
-    version = "-v2" if mode == "story" else ""
+    version = "-denis-v1"
     return Path("/app/output/.magazine") / f"{day:%Y%m%d}-{mode}{version}"
 
 

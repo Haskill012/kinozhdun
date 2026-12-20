@@ -24,6 +24,9 @@ async def publish_reserved_slot(publisher):
     item.setdefault("season_number", None)
     short = ShortsPublisher(publisher.settings, publisher.bot)
     source = slot/"video.mp4"
+    from . import shorts_quality as quality
+    if not quality.approved(source, item["media_type"], item["tmdb_id"], editions={"premiere"}):
+        raise ValueError("Reserved file lacks verified premiere provenance")
     if not await asyncio.to_thread(short.validate_short, source):
         raise ValueError("Reserved video missing or invalid")
     target = short.get_short_cache_path(SimpleNamespace(**item))
@@ -33,6 +36,7 @@ async def publish_reserved_slot(publisher):
         os.link(source, target)
     elif not os.path.samefile(source, target):
         raise FileExistsError(f"Refusing to replace another release at {target.name}")
+    quality.receipt(target).write_bytes(quality.receipt(source).read_bytes())
     post = await publisher.create_daily_premiere_short(force_item=item)
     return True, post
 
@@ -40,7 +44,7 @@ async def publish_reserved_slot(publisher):
 def prepare_evening(slot, kind, ident):
     """Pre-render both versions outside the scanner tree, without sending messages."""
     from bot.services import evening_trailer as video
-    from bot.services.shorts_director import direct
+    from bot.services import magazine
     from bot.services.shorts_writer import enabled
     if not enabled() or (slot/"approved.json").exists():
         raise ValueError("Director disabled or slot already approved")
@@ -51,17 +55,12 @@ def prepare_evening(slot, kind, ident):
     title = item.get("name") if kind=="tv" else item["title"]
     item.update(title=title, media_type=kind)
     card = video.from_tmdb(item)
-    facts = dict(title=title, format=kind, tmdb_id=ident, overview=item["overview"], premiere=False)
-    telegram = kind == "tv" and item.get("status") == "Returning Series"
-    target = slot/"video.mp4"
-    variant = slot/"telegram.mp4" if telegram else None
-    if not direct(facts, slot/"source.mp4", target, variant):
-        raise RuntimeError("Director failed")
-    for path in [target, variant]:
-        if path and not ShortsPublisher.validate_short(path):
-            raise RuntimeError("Invalid export")
-    manifest = dict(type="evening", item={k:item[k] for k in ("title","id","media_type","overview","poster_path")},
-                    card=dict(studio=card["studio"]), telegram=telegram)
+    today = datetime.now(magazine.MSK).date()
+    event = magazine.upcoming(item, today) if kind == "tv" else None
+    if kind == "tv" and not event:
+        raise ValueError("Missing confirmed continuation")
+    item.update(studio=card["studio"], event=event)
+    manifest = magazine.render(item, slot/"source.mp4", slot, today)
     (slot/"ready.json").write_text(json.dumps(manifest))
     print("Prepared", title, "telegram", telegram)
 

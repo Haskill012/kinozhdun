@@ -1,4 +1,5 @@
 """Text-only DeepSeek client. Never transmit credentials to a redirected URL."""
+import logging
 import json
 import os
 import re
@@ -250,7 +251,8 @@ def editorial(facts, key=None):
     for angle in ("короткий вопрос зрителю", credit_angle, "дилемма героя"):
         try:
             drafts.append(write(facts, key, angle=angle))
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError) as error:
+            logging.getLogger(__name__).warning("DeepSeek %s draft %s: %.160s", facts["title"], angle, error)
             continue
     if not drafts:
         raise ValueError("No valid drafts")
@@ -261,12 +263,15 @@ def editorial(facts, key=None):
         try:
             result = write(facts, key, draft=candidate, polish=attempt > 0, feedback=feedback)
         except (ValueError, KeyError, TypeError) as error:
+            logging.getLogger(__name__).warning("DeepSeek %s review %d: %.160s", facts["title"], attempt+1, error)
             feedback = ["Проверь факты и формат ответа: " + str(error)[:100]]
             continue
         usage.append(result["usage"])
         candidate = result["beats"]
         feedback = issues(candidate, facts.get("premiere") or facts.get("rubric") == "premiere")
         feedback.extend(repetition_issues([b["speech"] for b in candidate], facts.get("recent_scripts", [])))
+        if feedback:
+            logging.getLogger(__name__).warning("DeepSeek %s review %d: %.300s", facts["title"], attempt+1, feedback)
         if attempt and not feedback:
             return candidate, usage
     raise ValueError("Script failed final review")

@@ -608,16 +608,31 @@ class ChannelPublisher:
                 logger.error("Пост #%s пропущен: проверенный видеофайл отсутствует.", post_id)
                 return False
 
+            telegram_video = prepared_telegram or video_path
+            if video_path:
+                from . import shorts_quality as quality
+                import os
+                editions = {"news", "story"} if post.post_type == "evening_recommendation" else {"premiere"}
+                if post.post_type == "premiere" and shorts_pub and os.getenv("SCENORA_GUIDE_ENABLED") == "1":
+                    digest = await asyncio.to_thread(quality.fingerprint, video_path)
+                    variant = shorts_pub.output_root / f"gen_{post.id}" / (digest + ".telegram")
+                    if variant.is_file():
+                        telegram_video = variant
+                files = [(video_path, False)]
+                if telegram_video != video_path:
+                    files.append((telegram_video, True))
+                for path, guide in files:
+                    if not await asyncio.to_thread(quality.approved, path, post.media_type, post.tmdb_id,
+                                                   guide=guide, editions=editions):
+                        logger.error("Пост #%s заблокирован: неподтверждённый монтаж или голос, guide=%s",
+                                     post.id, guide)
+                        await repo.update_channel_post_status(post_id, "generation_failed")
+                        await session.commit()
+                        return False
+                logger.info("Пост #%s проверен: DeepSeek, голос %s, файлов %d", post.id, quality.VOICE, len(files))
+
             telegram_confirmed = False
             try:
-                telegram_video = prepared_telegram or video_path
-                if post.post_type == "premiere" and shorts_pub and video_path:
-                    import os
-                    if os.getenv("SCENORA_GUIDE_ENABLED") == "1":
-                        digest = hashlib.sha256(Path(video_path).read_bytes()).hexdigest()
-                        variant = shorts_pub.output_root / f"gen_{post.id}" / (digest + ".telegram")
-                        if variant.is_file():
-                            telegram_video = variant
                 message_id = await self._send_post_to_telegram(
                     chat_id=self.settings.TELEGRAM_CHANNEL_ID,
                     post_text=post_text,
@@ -1278,12 +1293,15 @@ class ChannelPublisher:
                         continue
                     await repo.update_channel_post_status(existing_post.id, "pending")
                     await session.commit()
-                    if await self.publish_post_by_id(existing_post.id):
-                        await session.refresh(existing_post)
+                    await self.publish_post_by_id(existing_post.id)
+                    await session.refresh(existing_post)
+                    if existing_post.status != "generation_failed":
                         return existing_post
+                    continue
                 if existing_post.status in ("pending", "approved") and self.settings.CHANNEL_AUTO_PUBLISH:
-                    if await self.publish_post_by_id(existing_post.id):
-                        await session.refresh(existing_post)
+                    await self.publish_post_by_id(existing_post.id)
+                    await session.refresh(existing_post)
+                    if existing_post.status != "generation_failed":
                         return existing_post
             else:
                 return None

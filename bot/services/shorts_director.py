@@ -1,6 +1,5 @@
 """Opt-in editorial shorts."""
 import asyncio
-import os
 from functools import lru_cache
 import logging
 import wave
@@ -135,7 +134,8 @@ def direct(facts, source, target, telegram=None):
             except (KeyError, RuntimeError, ValueError, OSError, TypeError) as error:
                 logging.getLogger(__name__).warning("Optional credits unavailable: %s", type(error).__name__)
         beats = reviewed(facts)
-        voice = os.getenv("SHORTS_HOST", "denis")
+        from .shorts_quality import VOICE
+        voice = VOICE
         assets = dict(logo=logo, rating=rating)
         tones = {b["speech"]: b.get("tone", "warm") for b in beats}
         tones[beats[-1]["speech"]] = "warm"
@@ -159,7 +159,9 @@ def direct(facts, source, target, telegram=None):
                 logging.getLogger(__name__).warning("Telegram guide fallback: %s", type(error).__name__)
         return True
     except Exception as error:
-        logging.getLogger(__name__).warning("Director fallback: %s", type(error).__name__)
+        logging.getLogger(__name__).warning(
+            "Director rejected TMDB %s: %s %s", facts.get("tmdb_id"), type(error).__name__,
+            str(error)[:220] if isinstance(error, ValueError) else "")
         return False
 
 
