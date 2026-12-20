@@ -960,12 +960,30 @@ def _render_html(config: dict, data: dict) -> str:
             if (state.mode === 'history') {{
               let pts = (raw.history || []).filter(p => p.ts >= lo && p.ts <= hi);
               let dailyViews = false;
+              let viewsMode = null;
               if (m === 'views') {{
                 dailyViews = true;
+                viewsMode = 'snapshots';
                 // Дневные просмотры считаются на сервере по приросту каждого ролика
                 // (video_snapshots). Разницу агрегатов использовать нельзя: в агрегат
                 // попадают только 25 последних роликов, и при ротации выборки сумма падает.
                 pts = (raw.daily_views || []).filter(p => p.ts >= lo && p.ts <= hi);
+                if (!pts.length) {{
+                  // Пока нет двух дней по-роликовых снимков — временно показываем
+                  // накопленные просмотры роликов по дате их публикации.
+                  viewsMode = 'publication';
+                  const byDay = new Map();
+                  (raw.videos || []).forEach(v => {{
+                    if (!v.ts || v.views == null) return;
+                    const day = new Date((v.ts + 3 * 3600) * 1000).toISOString().slice(0, 10);
+                    let point = byDay.get(day);
+                    if (!point) {{ point = {{ ts: v.ts, platforms: {{}} }}; byDay.set(day, point); }}
+                    point.ts = Math.max(point.ts, v.ts);
+                    const slot = point.platforms[v.pkey] || (point.platforms[v.pkey] = {{ views: 0 }});
+                    slot.views += Number(v.views || 0);
+                  }});
+                  pts = Array.from(byDay.values()).sort((a, b) => a.ts - b.ts);
+                }}
               }}
               const series = [];
               if (state.plat === 'all') {{
@@ -992,7 +1010,9 @@ def _render_html(config: dict, data: dict) -> str:
                 titles: pts.map(p => fmtTs(p.ts, true) + ' MSK'),
                 series,
                 hint: dailyViews
-                  ? (pts.length ? 'Просмотры за каждый день (МСК) — прирост по каждому ролику' : 'Дневные просмотры появятся после двух дней снимков по роликам')
+                  ? (viewsMode === 'publication'
+                    ? 'Пока нет дневных снимков — показаны накопленные просмотры роликов по дате публикации'
+                    : (pts.length ? 'Просмотры за каждый день (МСК) — прирост по каждому ролику' : 'Дневные просмотры появятся после двух дней снимков по роликам'))
                   : (pts.length < 2 ? 'Снимки пишутся каждые 10 мин' : ('Точек: ' + pts.length))
               }};
             }} else {{
@@ -1046,9 +1066,13 @@ def _render_html(config: dict, data: dict) -> str:
               if (state.mode === 'history' && state.metric === 'views' && clean.length) {{
                 const last = clean[clean.length - 1];
                 const change = clean.length >= 2 ? last - clean[clean.length - 2] : null;
-                statEl.innerHTML = 'За последний день: <b style="color:#a7ef46">' + fmtVal(last) + '</b>'
-                  + (change == null ? '' : ' · к предыдущему: <b style="color:'
-                    + (change >= 0 ? '#a7ef46' : '#ff8c8c') + '">' + (change >= 0 ? '+' : '') + fmtVal(change) + '</b>');
+                if (built.viewsMode === 'publication') {{
+                  statEl.innerHTML = 'Просмотры роликов за день публикации: <b style="color:#a7ef46">' + fmtVal(last) + '</b>';
+                }} else {{
+                  statEl.innerHTML = 'За последний день: <b style="color:#a7ef46">' + fmtVal(last) + '</b>'
+                    + (change == null ? '' : ' · к предыдущему: <b style="color:'
+                      + (change >= 0 ? '#a7ef46' : '#ff8c8c') + '">' + (change >= 0 ? '+' : '') + fmtVal(change) + '</b>');
+                }}
               }} else if (state.mode === 'history' && clean.length >= 2) {{
                 const diff = clean[clean.length - 1] - clean[0];
                 statEl.innerHTML = 'Прирост: <b style="color:#a7ef46">' + (diff >= 0 ? '+' : '') + fmtVal(diff) + '</b>';
