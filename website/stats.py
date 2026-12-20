@@ -17,6 +17,7 @@ from shared.video_stats import (
     fetch_json as _fetch_json,
     fetch_vk_group_stats,
     fetch_youtube_stats,
+    load_daily_video_views,
     load_history,
     read_json_first,
     record_snapshots,
@@ -332,9 +333,9 @@ async def collect_stats(config: dict, force: bool = False) -> dict:
             min_interval_sec=540,
             force=force,
         )
-        return load_history(data_dir)
+        return load_history(data_dir), load_daily_video_views(data_dir)
 
-    video_history = await asyncio.to_thread(_sync_history)
+    video_history, video_daily_views = await asyncio.to_thread(_sync_history)
 
     payload = {
         "generated_at": datetime.now().strftime("%d.%m.%Y %H:%M:%S"),
@@ -344,6 +345,7 @@ async def collect_stats(config: dict, force: bool = False) -> dict:
         "youtube": youtube,
         "rutube": rutube,
         "video_history": video_history,
+        "video_daily_views": video_daily_views,
     }
     _CACHE["ts"] = now
     _CACHE["data"] = payload
@@ -501,7 +503,11 @@ def _render_html(config: dict, data: dict) -> str:
         for it in all_video_rows
     ]
     chart_payload_json = json.dumps(
-        {"history": data.get("video_history") or [], "videos": chart_videos},
+        {
+            "history": data.get("video_history") or [],
+            "videos": chart_videos,
+            "daily_views": data.get("video_daily_views") or [],
+        },
         ensure_ascii=False,
     ).replace("</", "<\\/")
 
@@ -956,45 +962,10 @@ def _render_html(config: dict, data: dict) -> str:
               let dailyViews = false;
               if (m === 'views') {{
                 dailyViews = true;
-                const all = (raw.history || []).slice().sort((a, b) => a.ts - b.ts);
-                const closes = new Map();
-                const lastKnown = {{}};
-                all.forEach(p => {{
-                  Object.keys(p.platforms || {{}}).forEach(k => {{
-                    const v = p.platforms[k] && p.platforms[k].views;
-                    if (v !== null && v !== undefined) lastKnown[k] = v;
-                  }});
-                  const day = new Date((p.ts + 3 * 3600) * 1000).toISOString().slice(0, 10);
-                  const existing = closes.get(day);
-                  const values = existing ? {{...existing.values}} : {{}};
-                  Object.keys(lastKnown).forEach(k => {{
-                    if (values[k] == null || lastKnown[k] > values[k]) values[k] = lastKnown[k];
-                  }});
-                  closes.set(day, {{ ts: p.ts, values }});
-                }});
-                const days = Array.from(closes.keys()).sort();
-                const daily = [];
-                for (let i = 1; i < days.length; i++) {{
-                  const cur = closes.get(days[i]);
-                  const prev = closes.get(days[i - 1]);
-                  const platforms = {{}};
-                  const today = new Date((Date.now() / 1000 + 3 * 3600) * 1000).toISOString().slice(0, 10);
-                  const publishedToday = {{}};
-                  if (days[i] === today) {{
-                    (raw.videos || []).forEach(v => {{
-                      if (!keys.includes(v.pkey) || v.views == null || !v.ts) return;
-                      const publishedDay = new Date((v.ts + 3 * 3600) * 1000).toISOString().slice(0, 10);
-                      if (publishedDay === today) publishedToday[v.pkey] = (publishedToday[v.pkey] || 0) + Number(v.views || 0);
-                    }});
-                  }}
-                  keys.forEach(k => {{
-                    if (cur.values[k] == null || prev.values[k] == null) return;
-                    const observedGrowth = Math.max(0, cur.values[k] - prev.values[k]);
-                    platforms[k] = {{ views: Math.max(observedGrowth, publishedToday[k] || 0) }};
-                  }});
-                  daily.push({{ ts: cur.ts, platforms }});
-                }}
-                pts = daily.filter(p => p.ts >= lo && p.ts <= hi);
+                // Дневные просмотры считаются на сервере по приросту каждого ролика
+                // (video_snapshots). Разницу агрегатов использовать нельзя: в агрегат
+                // попадают только 25 последних роликов, и при ротации выборки сумма падает.
+                pts = (raw.daily_views || []).filter(p => p.ts >= lo && p.ts <= hi);
               }}
               const series = [];
               if (state.plat === 'all') {{
@@ -1021,7 +992,7 @@ def _render_html(config: dict, data: dict) -> str:
                 titles: pts.map(p => fmtTs(p.ts, true) + ' MSK'),
                 series,
                 hint: dailyViews
-                  ? (pts.length ? 'Просмотры за каждый день (МСК)' : 'Для расчёта нужны данные минимум за два дня')
+                  ? (pts.length ? 'Просмотры за каждый день (МСК) — прирост по каждому ролику' : 'Дневные просмотры появятся после двух дней снимков по роликам')
                   : (pts.length < 2 ? 'Снимки пишутся каждые 10 мин' : ('Точек: ' + pts.length))
               }};
             }} else {{

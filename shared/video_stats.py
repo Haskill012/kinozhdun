@@ -250,6 +250,23 @@ def _init_history_db(conn: sqlite3.Connection) -> None:
         )"""
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_plat_ts ON platform_snapshots(platform, ts)")
+    # По-роликовые срезы просмотров: нужны для честного расчёта дневных просмотров.
+    # Агрегат по платформе — сумма только последних 25 роликов (лимит API), поэтому
+    # разница агрегатов день-ко-дню врёт при ротации выборки.
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS video_snapshots (
+            ts INTEGER NOT NULL,
+            platform TEXT NOT NULL,
+            video_id TEXT NOT NULL,
+            views INTEGER,
+            likes INTEGER,
+            comments INTEGER,
+            reposts INTEGER,
+            published_ts INTEGER,
+            PRIMARY KEY (ts, platform, video_id)
+        )"""
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_video_plat_ts ON video_snapshots(platform, ts)")
 
 
 def _agg_platform(items: list[dict], subs: int | None) -> tuple[int | None, int, int | None, int | None, int | None, int | None]:
@@ -277,17 +294,36 @@ def record_snapshots(
     """Записывает срез метрик по всем готовым платформам в stats_history.db."""
     now_ts = int(time.time())
     rows_to_write: list[tuple] = []
+    video_rows: list[tuple] = []
+
+    def _collect_videos(platform: str, videos: list[dict] | None) -> None:
+        for it in videos or []:
+            vid = str(it.get("id") or it.get("video_id") or "").strip()
+            if not vid:
+                # Дзен не отдаёт id ролика — берём стабильный ключ из даты и заголовка.
+                vid = f"{it.get('date') or ''}|{it.get('title') or ''}"[:200]
+            if not vid:
+                continue
+            video_rows.append((
+                now_ts, platform, vid, it.get("views"), it.get("likes"),
+                it.get("comments"), it.get("reposts"), it.get("ts"),
+            ))
 
     if yt and yt.get("ok"):
         rows_to_write.append((now_ts, "yt", *_agg_platform(yt.get("videos") or [], yt.get("followers"))))
+        _collect_videos("yt", yt.get("videos"))
     if rt and rt.get("ok"):
         rows_to_write.append((now_ts, "rt", *_agg_platform(rt.get("videos") or [], rt.get("followers"))))
+        _collect_videos("rt", rt.get("videos"))
     if vk_clips is not None and (vk_clips or vk_members is not None):
         rows_to_write.append((now_ts, "vk", *_agg_platform(vk_clips, vk_members)))
+        _collect_videos("vk", vk_clips)
     if ig and ig.get("ok"):
         rows_to_write.append((now_ts, "ig", *_agg_platform(ig.get("videos") or [], ig.get("followers"))))
+        _collect_videos("ig", ig.get("videos"))
     if dz and dz.get("ok"):
         rows_to_write.append((now_ts, "dz", *_agg_platform(dz.get("videos") or [], dz.get("subscribers"))))
+        _collect_videos("dz", dz.get("videos"))
 
     if not rows_to_write:
         return False
@@ -313,6 +349,13 @@ def record_snapshots(
                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
             rows_to_write,
         )
+        if video_rows:
+            conn.executemany(
+                """INSERT OR REPLACE INTO video_snapshots
+                   (ts, platform, video_id, views, likes, comments, reposts, published_ts)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                video_rows,
+            )
         conn.commit()
         return True
     except sqlite3.Error as exc:
@@ -365,3 +408,59 @@ def load_history(data_dir: Path, max_days: int = 365) -> list[dict[str, Any]]:
         else:
             merged.append(cur)
     return merged
+
+
+def load_daily_video_views(data_dir: Path, max_days: int = 365) -> list[dict[str, Any]]:
+    """Дневные просмотры (МСК) по по-роликовым снимкам.
+
+    Для каждого дня берём последний снимок платформы за день и считаем прирост
+    просмотров каждого ролика относительно предыдущего доступного дня:
+    сумма max(0, views_now - views_prev). Новые ролики считаются с нуля —
+    все их просмотры приходятся на этот день. Ролики, выпавшие из выборки
+    платформы (лимит API 25 штук), не вычитаются из суммы.
+    """
+    db_path = _history_db(data_dir)
+    if not db_path.is_file():
+        return []
+    cutoff = int(time.time()) - (max_days + 2) * 86400
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        _init_history_db(conn)
+        rows = conn.execute(
+            "SELECT ts, platform, video_id, views FROM video_snapshots WHERE ts >= ? ORDER BY ts",
+            (cutoff,),
+        ).fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+    if not rows:
+        return []
+
+    # (день, платформа) -> (ts последнего снимка дня, {video_id: views})
+    day_platform: dict[tuple[str, str], tuple[int, dict[str, int]]] = {}
+    for ts, platform, video_id, views in rows:
+        if views is None:
+            continue
+        day = datetime.fromtimestamp(ts + 3 * 3600, tz=timezone.utc).strftime("%Y-%m-%d")
+        key = (day, platform)
+        entry = day_platform.get(key)
+        if entry is None or entry[0] != ts:
+            entry = (int(ts), {})
+            day_platform[key] = entry
+        entry[1][str(video_id)] = int(views)
+
+    out: dict[str, dict[str, Any]] = {}
+    for platform in ("yt", "rt", "vk", "ig", "dz"):
+        plat_days = sorted(day for day, p in day_platform if p == platform)
+        for i in range(1, len(plat_days)):
+            prev_ts, prev_views = day_platform[(plat_days[i - 1], platform)]
+            cur_ts, cur_views = day_platform[(plat_days[i], platform)]
+            total = 0
+            for vid, views_now in cur_views.items():
+                total += max(0, views_now - prev_views.get(vid, 0))
+            point = out.setdefault(plat_days[i], {"ts": cur_ts, "platforms": {}})
+            point["ts"] = max(point["ts"], cur_ts)
+            point["platforms"][platform] = {"views": total}
+
+    return [out[day] for day in sorted(out)]
