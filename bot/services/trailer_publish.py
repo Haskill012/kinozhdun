@@ -389,6 +389,9 @@ async def prepare_trailer_posts(session_factory, settings, bot: Bot | None = Non
             continue
         journal.record(report)
         seen.add(trailer["key"])
+        siblings = [key for key in item.get("sibling_keys") or [] if key not in seen]
+        seen.update(siblings)
+        journal.remember_skipped(siblings)
         video_path = Path(report["video"])
         if not video_path.is_absolute():
             video_path = (ROOT / video_path).resolve()

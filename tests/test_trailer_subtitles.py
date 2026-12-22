@@ -310,3 +310,50 @@ def test_discover_tv_only_fresh_seasons_and_skips_talk(monkeypatch):
     # 10 — свежий сезон; 12 — ток-шоу (отсеяно); 11 — старый сезон; 13 — нет трейлера.
     assert [item["detail"]["tmdb_id"] for item in items] == [10]
     assert items[0]["trailer"]["type"] == "Teaser"
+
+
+def test_discover_picks_one_main_trailer_per_title(monkeypatch):
+    from datetime import date, timedelta
+
+    today = date.today()
+    recent = (today - timedelta(days=1)).isoformat() + "T10:00:00.000Z"
+    old = (today - timedelta(days=100)).isoformat() + "T10:00:00.000Z"
+
+    def fake_tmdb(path, **params):
+        if path == "discover/movie":
+            return {"results": [{"id": 7}], "total_pages": 1}
+        if path == "discover/tv":
+            return {"results": [], "total_pages": 1}
+        if path.startswith("trending/"):
+            return {"results": []}
+        if path == "movie/7":
+            return {"title": "Фильм-7",
+                    "release_date": (today + timedelta(days=30)).isoformat()}
+        if path == "movie/7/videos":
+            return {"results": [
+                {"official": True, "site": "YouTube", "type": "Teaser",
+                 "key": "TEASERAAAA1", "name": "TV Spot", "size": 1080,
+                 "published_at": recent},
+                {"official": True, "site": "YouTube", "type": "Trailer",
+                 "key": "TRAILERAAA1", "name": "Official Trailer", "size": 2160,
+                 "published_at": recent},
+                {"official": True, "site": "YouTube", "type": "Trailer",
+                 "key": "OLDKEYAAAA1", "name": "Old Trailer", "size": 2160,
+                 "published_at": old},
+            ]}
+        if path == "movie/7/credits":
+            return {"cast": []}
+        return {}
+
+    monkeypatch.setattr(t, "tmdb", fake_tmdb)
+    items = list(t.discover_candidates(set(), 3))
+    assert len(items) == 1
+    assert items[0]["trailer"]["key"] == "TRAILERAAA1"
+    assert items[0]["sibling_keys"] == ["TEASERAAAA1"]
+
+
+def test_journal_remember_skipped(tmp_path):
+    journal = t.Journal(tmp_path)
+    journal.record({"youtube_key": "MAINKEYAAAA", "title": "Тест"})
+    journal.remember_skipped(["SIBLINGAAAA", "MAINKEYAAAA"])
+    assert {"MAINKEYAAAA", "SIBLINGAAAA"} <= t.Journal(tmp_path).seen()

@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -202,6 +203,30 @@ def detail(media_type: str, tmdb_id: int) -> dict:
 TV_JUNK_GENRES = frozenset({10763, 10764, 10766, 10767})  # news/reality/soap/talk
 
 
+def _tmdb_safe(path: str, attempts: int = 3, **params):
+    """tmdb() с короткими ретраями: одиночный сетевой сбой не должен ронять скан."""
+    for attempt in range(attempts):
+        try:
+            return tmdb(path, **params) or {}
+        except RuntimeError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(1 + attempt)
+    return {}
+
+
+def _trailer_rank(trailer: dict) -> tuple:
+    """Насколько это «главный» свежий трейлер тайтла (для выбора одного)."""
+    name = (trailer.get("name") or "").lower()
+    return (
+        1 if trailer.get("type") == "Trailer" else 0,
+        1 if "trailer" in name else 0,
+        int(trailer.get("size") or 0),
+        trailer.get("published_at") or "",
+        trailer.get("key") or "",
+    )
+
+
 def _add_pool(out: list[tuple[str, int]], media_type: str, items: list[dict],
               *, skip_tv_junk: bool = False) -> None:
     for item in items or []:
@@ -226,9 +251,9 @@ def candidate_pool() -> list[tuple[str, int]]:
 
     # Фильмы: популярные будущие релизы (только ещё не вышедшие).
     for page in (1, 2):
-        data = tmdb("discover/movie", language="ru-RU", sort_by="popularity.desc",
-                    page=page, include_adult="false",
-                    **{"primary_release_date.gte": today}) or {}
+        data = _tmdb_safe("discover/movie", language="ru-RU", sort_by="popularity.desc",
+                          page=page, include_adult="false",
+                          **{"primary_release_date.gte": today})
         _add_pool(out, "movie", data.get("results") or [])
         if page >= int(data.get("total_pages") or page):
             break
@@ -238,16 +263,16 @@ def candidate_pool() -> list[tuple[str, int]]:
                              ("trending/movie/day", "movie"),
                              ("trending/tv/week", "tv"),
                              ("trending/tv/day", "tv")):
-        data = tmdb(path, language="ru-RU") or {}
+        data = _tmdb_safe(path, language="ru-RU")
         _add_pool(out, media_type, data.get("results") or [], skip_tv_junk=True)
 
     # Сериалы: в эфире/с новыми сериями; мусорные жанры (ток-шоу, реалити,
     # мыло, новости) отсекаем.
     for page in (1, 2):
-        data = tmdb("discover/tv", language="ru-RU", sort_by="popularity.desc", page=page,
-                    include_adult="false",
-                    **{"air_date.gte": today,
-                       "without_genres": "10763,10764,10766,10767"}) or {}
+        data = _tmdb_safe("discover/tv", language="ru-RU", sort_by="popularity.desc", page=page,
+                          include_adult="false",
+                          **{"air_date.gte": today,
+                             "without_genres": "10763,10764,10766,10767"})
         _add_pool(out, "tv", data.get("results") or [])
         if page >= int(data.get("total_pages") or page):
             break
@@ -270,18 +295,24 @@ def discover_candidates(seen: set, days: int):
     для сериала — актуальный или предстоящий сезон.
     """
     for media_type, tmdb_id in candidate_pool():
-        for trailer in fresh_trailers(media_type, tmdb_id, days):
-            if trailer["key"] in seen:
+        trailers = [tr for tr in fresh_trailers(media_type, tmdb_id, days)
+                    if tr["key"] not in seen]
+        if not trailers:
+            continue
+        # Один пост на тайтл: выбираем самый «главный» свежий трейлер, а остальные
+        # ключи отдаём как sibling_keys — их запомним после успешной сборки.
+        trailers.sort(key=_trailer_rank, reverse=True)
+        trailer = trailers[0]
+        meta = detail(media_type, tmdb_id)
+        if not meta["title"]:
+            continue
+        if media_type == "movie":
+            if not is_upcoming(meta):
                 continue
-            meta = detail(media_type, tmdb_id)
-            if not meta["title"]:
-                continue
-            if media_type == "movie":
-                if not is_upcoming(meta):
-                    continue
-            elif not tv_season_is_fresh(meta):
-                continue
-            yield {"detail": meta, "trailer": trailer}
+        elif not tv_season_is_fresh(meta):
+            continue
+        yield {"detail": meta, "trailer": trailer,
+               "sibling_keys": [tr["key"] for tr in trailers[1:]]}
 
 
 def gate(meta: dict, lines: list) -> str:
@@ -754,6 +785,19 @@ class Journal:
         self.data.setdefault("runs", []).append(report)
         self.path.write_text(json.dumps(self.data, ensure_ascii=False, indent=2),
                              encoding="utf-8")
+
+    def remember_skipped(self, keys) -> None:
+        """Пометить просмотренными соседние трейлеры того же тайтла (без запусков)."""
+        seen = self.data.setdefault("seen", {})
+        stamp = date.today().isoformat()
+        changed = False
+        for key in keys or []:
+            if key and key not in seen:
+                seen[key] = stamp
+                changed = True
+        if changed:
+            self.path.write_text(json.dumps(self.data, ensure_ascii=False, indent=2),
+                                 encoding="utf-8")
 
 
 def build(item: dict, output_root: Path, *, source: str = "", fresh: bool = False) -> dict | None:
