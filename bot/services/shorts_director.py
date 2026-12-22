@@ -187,15 +187,20 @@ def direct(facts, source, target, telegram=None):
     if not enabled() or not facts.get("overview"):
         return False
     try:
-        logo = rating = None
+        rating = None
         if facts.get("tmdb_id"):
             from .shorts_credits import enrich
             try:
-                facts, logo, rating = enrich(facts)
+                facts, _, rating = enrich(facts)
             except (KeyError, RuntimeError, ValueError, OSError, TypeError) as error:
                 logging.getLogger(__name__).warning("Optional credits unavailable: %s", type(error).__name__)
+        from datetime import date
+        from .magazine import dated_line
+        facts = dict(facts, edition="premiere")
+        if facts.get("ru_release_date"):
+            facts["date_line"] = dated_line("Премьера в России", date.fromisoformat(facts["ru_release_date"]))
         beats = reviewed(facts)
-        assets = dict(logo=logo, rating=rating)
+        assets = dict(year=facts.get("year"), genre=facts.get("genre"), rating=rating)
         speak = narration(speech_kit)
         produce(source, facts["title"], beats, target, synth=speak(beats), **assets)
         if telegram:
@@ -237,12 +242,22 @@ async def speech(text, path, rate):
     return words
 
 
-def analyze(source, *, magazine=False):
+def analyze(source, *, magazine=False, framing=None):
     import cv2
     import numpy as np
-    raw = ff("-threads", 2, "-i", source, "-t", 210, "-vf", "fps=5,scale=160:90,format=gray",
+    raw = ff("-threads", 2, "-i", source, "-t", 210, "-vf", "fps=5,scale=160:90,format=rgb24",
              "-an", "-f", "rawvideo", "-")
-    frames = np.frombuffer(raw, np.uint8).reshape(-1, 90, 160)[:, 14:76]
+    frames_rgb = np.frombuffer(raw, np.uint8).reshape(-1, 90, 160, 3)
+    if framing is not None and len(frames_rgb):
+        # Remove persistent letterboxing only, ignoring dark individual scenes.
+        active = np.percentile(frames_rgb[::5, :, ::4].max(axis=(2, 3)), 90, axis=0) > 28
+        if active.any():
+            border = min(int(active.argmax()), int(active[::-1].argmax()), 15)
+            framing["height"] = (90 - 2 * border) / 90
+    rgb = frames_rgb[:, 14:76]
+    r, g, b = rgb.transpose(3, 0, 1, 2)
+    slate = ((g > 50) & (r < g*.48) & (b < g*.55)).mean((1, 2)) > .55
+    frames = rgb.mean(axis=3).astype(np.uint8)
     light = frames.mean((1, 2))
     detail = frames.std((1, 2))
     movement = np.abs(np.diff(frames.astype(np.int16), axis=0)).mean((1, 2))
@@ -253,7 +268,7 @@ def analyze(source, *, magazine=False):
     for i in range(6, min(limit, int(len(frames) * .87))):
         for length in (14, 11, 9, 7, 5):
             end = i + length
-            if magazine and (end >= limit or np.mean(frames[i:end] < 18, axis=(1, 2)).max() > .86):
+            if magazine and (end >= limit or slate[i:end].any() or np.mean(frames[i:end] < 18, axis=(1, 2)).max() > .86):
                 continue
             motion = movement[i:end]
             if (end >= len(frames) or min(light[i:end]) < 10 or min(detail[i:end]) < 9
@@ -295,56 +310,22 @@ def plan(shots, beats, ends):
     return parts
 
 
-def stamp(t):
-    n = round(t * 100)
-    return f"0:{n//6000:02}:{n//100%60:02}.{n%100:02}"
-
-
-def captions(title, words, duration, section=None, notes=()):
-    header = """[Script Info]
-PlayResX: 1080
-PlayResY: 1920
-WrapStyle: 0
-[V4+ Styles]
-Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Main,Arial,78,&H00FFFFFF,&H00FFFFFF,&H0015100C,&H80000000,-1,0,0,0,100,100,0,0,1,5,2,2,78,153,480,1
-Style: Brand,Arial,43,&H0058FAD4,&H00FFFFFF,&H0015100C,&H80000000,-1,0,0,0,100,100,0,0,1,2,1,7,64,120,155,1
-[Events]
-Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-"""
-    def line(a, b, style, text):
-        return f"Dialogue: 0,{stamp(a)},{stamp(b)},{style},,0,0,0,,{text}\n"
-    title = title.translate(str.maketrans("", "", "{}\\\r\n"))
-    if section:
-        # Keep our subtitles entirely within the reserved lower matte.
-        header = header.replace("78,153,480,1", "78,153,411,1")
-        section = section.translate(str.maketrans("", "", "{}\\\r\n"))
-        header += line(0, duration, "Brand", r"{\pos(64,122)\fs40}КиноЖдун   {\c&HFFFFFF&\fs32\fsp3}" + section)
-        header += line(.3, duration, "Brand", r"{\move(64,204,64,177,0,300)\fad(200,0)\fs53\c&HFFFFFF&}" + title)
-        header += line(0, duration, "Brand",
-                       r"{\an7\pos(66,252)\bord0\shad0\p1\fscx0\t(0,%d,\fscx100)}m 0 0 l 866 0 866 5 0 5" % (duration*1000))
-    else:
-        header += line(0, duration, "Brand", "КиноЖдун")
-        header += line(3, duration, "Brand", r"{\pos(64,218)\fs48\c&HFFFFFF&}" + title)
-    for start, end, note in notes:
-        label = note.translate(str.maketrans("", "", "{}\\\r\n"))
-        header += line(start, min(end, duration), "Brand",
-                       r"{\an5\pos(505,1570)\fs38\fsp2\fad(180,180)\bord3}" + label)
-    group = []
-    for i, (start, length, word) in enumerate(words):
-        group.append((start, word))
-        last = i == len(words) - 1
-        if not last and not word.endswith((".", "!", "?")) and len(group) < 4 and words[i+1][0] - start - length < .15 and (
-                sum(len(w) for _, w in group) + len(words[i+1][2]) <= 24):
-            continue
-        stop = duration if last else min(words[i+1][0], start + length + .28)
-        for j, (a, _) in enumerate(group):
-            b = group[j+1][0] if j+1 < len(group) else stop
-            phrase = " ".join(r"{\c&H58FAD4&}" + w + r"{\r}" if k == j else w
-                              for k, (_, w) in enumerate(group))
-            header += line(a, b, "Main", phrase)
-        group = []
-    return header
+def speech_length(clips):
+    """Keep the narrator's pitch when adjusting a slightly slow or fast delivery."""
+    duration = sum(map(len, clips)) / 96000
+    if 34.55 <= duration <= 44.55:
+        return clips
+    speed = duration / (44 if duration > 44.55 else 35)
+    if not .85 <= speed <= 1.17:
+        raise ValueError(f"Requires shorter narration: {duration:.1f}s")
+    pcm = subprocess.run([encoder(), "-v", "error", "-f", "s16le", "-ar", "48000", "-ac", "1",
+                          "-i", "-", "-af", f"atempo={speed}", "-f", "s16le", "-"],
+                         input=b"".join(clips), capture_output=True, check=True, timeout=30).stdout
+    edges = [0]
+    for clip in clips:
+        edges.append(edges[-1]+len(clip))
+    cuts = [round(pos * len(pcm) / edges[-1] / 2)*2 for pos in edges]
+    return [pcm[a:b] for a, b in zip(cuts, cuts[1:])]
 
 
 def dub(beats, path, synth):
@@ -394,8 +375,8 @@ def timed_parts(starts, ends):
 
 def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
             guide=False, score=None, series=False, frames=None, logo=None, rating=None,
-            starts=None, section=None, notes=(), focus=None):
-    from .shorts_credits import panel
+            starts=None, section=None, notes=(), focus=None, year=None, genre=None):
+    from . import shorts_titles
     from .scenora_guide import DURATION, tracking_frames
     source, target = source.resolve(), target.resolve()
     with TemporaryDirectory(dir=target.parent) as directory:
@@ -404,11 +385,11 @@ def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
         text = " ".join(b["speech"] for b in beats)
         if synth:
             voice = work / "voice.wav"
-            words = dub(beats, voice, synth)
+            words = dub(beats, voice, speech_length(synth) if isinstance(synth, list) and not starts else synth)
         else:
             words = asyncio.run(speech(text, voice, rate))
         duration = words[-1][0] + words[-1][1] + .45
-        if not 12 < duration < (61 if section else 38):
+        if not 12 < duration < 61:
             raise ValueError(f"Speech duration {duration}")
         ends = []
         count = 0
@@ -422,7 +403,8 @@ def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
             if frames is None:
                 frames = work / "frames"
                 tracking_frames(frames, title, DURATION, series)
-        shots = [] if starts else [s for s in analyze(source, magazine=bool(section))
+        framing = {}
+        shots = [] if starts else [s for s in analyze(source, magazine=True, framing=framing)
                  if all(s[0] >= b or s[0] + s[1] <= a for a, b in exclude)]
         try:
             parts = (timed_parts(starts, ends + [duration]) if starts else
@@ -445,50 +427,45 @@ def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
                 raise
         centers = frame_faces(source, [a for a, _ in parts])
         visible = [w for w in words if cue is None or w[0] < cue]
-        (work / "sub.ass").write_text(captions(title, visible, cue or duration, section, notes), encoding="utf8")
+        shorts_titles.header(work/"header.png", title, year, genre, rating)
+        subtitles = shorts_titles.animation(visible, duration)
         playlist = []
         for i, ((start, length), center) in enumerate(zip(parts, centers, strict=True)):
             name = f"{i}.mp4"
             center = (focus or {}).get(str(start), center)
-            crop = f"crop=trunc(ih*9/32)*2:ih:(iw-ow)*{center or .5}:0,fps=30,setsar=1"
+            height = framing.get("height", 1)
+            crop = (f"crop=trunc(ih*{height}*9/32)*2:trunc(ih*{height}/2)*2:"
+                    f"(iw-ow)*{center if center is not None else .5}:(ih-oh)/2,fps=30,setsar=1")
             if section:
                 gamma = 1.42 if i == 0 and section in ("ДЕТАЛИ", "СЮЖЕТ") else 1.13
                 crop += f",eq=gamma={gamma}:saturation=1.08"
             ff("-ss", start, "-threads", 2, "-i", source, "-t", length, "-vf", crop,
-               "-af", f"afade=d=.05,afade=t=out:st={max(0,length-.10)}:d=.09".replace("=.", "=0."),
-               "-c:v", "libx264", "-crf", 15, "-preset", "veryfast", "-threads", 2,
-               "-c:a", "aac", "-ar", 48000, work / name)
+               "-an", "-c:v", "libx264", "-crf", 15, "-preset", "veryfast", "-threads", 2,
+               work / name)
             playlist.append(f"file '{name}'\nduration {length}")
         (work / "list.txt").write_text("\n".join(playlist), encoding="ascii")
-        mix = ("[1:a]aformat=sample_rates=48000:channel_layouts=stereo,"
-               "loudnorm=I=-16:TP=-2:LRA=7,apad,asplit=2[voice][key];"
-               "[0:a]volume=0.32[bed];"
-               "[bed][key]sidechaincompress=threshold=0.025:ratio=10:attack=12:release=180[duck];"
-               f"[duck][voice]amix=inputs=2:duration=first:normalize=0,afade=t=out:st={duration-.32}:d=0.32,"
-               "loudnorm=I=-15:TP=-1.5:LRA=8[a];"
-               "[0:v]scale=1080:1920,setsar=1,fps=30,ass=sub.ass:fontsdir=/app/bot/assets/fonts,tpad=stop_mode=clone:stop_duration=0.5")
-        if section:
-            mix = mix.replace("fps=30,ass=", "fps=30,drawbox=y=0:w=iw:h=270:color=0x0b1017@0.86:t=fill,"
-                              "drawbox=y=1260:w=iw:h=660:color=0x0b1017:t=fill,ass=")
+        from .shorts_score import compose
+        compose(work/"score.wav", duration, [a for a in ends if a < duration], guide=cue)
+        mix = ("[1:a]highpass=f=65,acompressor=threshold=0.12:ratio=2:attack=10:release=140,"
+               "loudnorm=I=-16:TP=-2:LRA=7,aresample=48000,apad[v];"
+               "[2:a]loudnorm=I=-30:TP=-6:LRA=8,aresample=48000,"
+               f"afade=t=out:st={duration-.7}:d=0.65[m];"
+               "[v][m]amix=inputs=2:normalize=0:duration=shortest,alimiter=limit=0.93[a];"
+               "[0:v]scale=1080:1920,setsar=1,fps=30,tpad=stop_mode=clone:stop_duration=1[back];"
+               "[back][3:v]overlay=0:0[brand];[brand][4:v]overlay=0:1140:eof_action=pass")
         extra = []
         if guide:
             extra = ["-framerate", "30", "-i", str(frames.resolve()/"%03d.png")]
             mix += (f",boxblur=3:1:enable='gte(t,{cue})'[scene];"
-                    f"[2:v]scale=930:-2,format=rgba,fade=in:d=0.16:alpha=1,fade=out:st=7.2:d=0.35:alpha=1,setpts=PTS+{cue}/TB[layer];"
+                    f"[5:v]scale=930:-2,format=rgba,fade=in:d=0.16:alpha=1,fade=out:st=7.2:d=0.35:alpha=1,setpts=PTS+{cue}/TB[layer];"
                     f"[scene][layer]overlay=(W-w)/2:(H-h)/2:enable='gte(t,{cue})'")
-        if logo or rating:
-            panel(work/"credits.png", logo, rating)
-            extra.extend(["-loop", "1", "-framerate", "30", "-i", "credits.png"])
-            end = min(9, (cue or duration)-.8)
-            mix += (f"[base];[{3 if guide else 2}:v]format=rgba,fade=in:st=3:d=0.3:alpha=1,"
-                    f"fade=out:st={end-.3}:d=0.3:alpha=1[credits];"
-                    f"[base][credits]overlay=x='65-130*max(0,1-(t-3)*3)':y=320:enable='between(t,3,{end})'")
-        mix += "[picture]"
+        mix += f",fade=t=out:st={duration-.35}:d=0.35[picture]"
         subprocess.run([encoder(), "-nostdin", "-loglevel", "error", "-f", "concat", "-safe", "0",
-                        "-i", "list.txt", "-i", voice.name, *extra,
+                        "-i", "list.txt", "-i", voice.name, "-i", "score.wav", "-i", "header.png",
+                        "-f", "image2pipe", "-framerate", "30", "-c:v", "png", "-i", "pipe:0", *extra,
                         "-filter_complex_threads", "3", "-filter_complex", mix, "-map", "[picture]", "-map", "[a]",
                         "-t", str(duration), "-c:v", "libx264", "-preset", "veryfast", "-crf", "19",
                         "-threads", "4", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000",
-                        "-movflags", "+faststart", "final.mp4"], cwd=work, check=True, timeout=240)
+                        "-movflags", "+faststart", "final.mp4"], cwd=work, input=subtitles, check=True, timeout=300)
         ff("-xerror", "-i", work / "final.mp4", "-f", "null", "-")
         (work / "final.mp4").replace(target)

@@ -48,7 +48,7 @@ def prepare_evening(slot, kind, ident):
     from bot.services.shorts_writer import enabled
     if not enabled() or (slot/"approved.json").exists():
         raise ValueError("Director disabled or slot already approved")
-    item = video.tmdb(f"{kind}/{ident}", language="ru-RU")
+    item = video.tmdb(f"{kind}/{ident}", language="ru-RU", append_to_response="credits,translations")
     release = item.get("first_air_date" if kind == "tv" else "release_date")
     if not release or date.fromisoformat(release) > date.today() or item["id"] != ident:
         raise ValueError("Unconfirmed title")
@@ -62,7 +62,7 @@ def prepare_evening(slot, kind, ident):
     item.update(studio=card["studio"], event=event)
     manifest = magazine.render(item, slot/"source.mp4", slot, today)
     (slot/"ready.json").write_text(json.dumps(manifest))
-    print("Prepared", title, "telegram", telegram)
+    print("Prepared", title, "telegram", manifest["telegram"])
 
 
 if __name__ == "__main__":

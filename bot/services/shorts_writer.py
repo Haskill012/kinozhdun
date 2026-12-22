@@ -205,7 +205,7 @@ def issues(beats, premiere):
     return problems
 
 
-HISTORY_SIZE = 12
+HISTORY_SIZE = 30
 
 
 def recent_scripts(db):
@@ -226,8 +226,23 @@ def question_key(line):
 
 
 def repetition_issues(lines, recent):
-    if len(lines) != 6:
-        return []
+    if not lines:
+        return ["Пустой сценарий"]
+    if len(lines) != 6 or any(len(old) != 6 for old in recent):
+        problems = []
+        for index, line in enumerate(lines):
+            words = tokens(line)
+            for previous in recent:
+                if not previous:
+                    continue
+                compare = previous[0] if index == 0 else previous[-1]
+                repeated_start = index in (0, len(lines)-1) and words[:3] == tokens(compare)[:3]
+                if repeated_start or (len(words) >= 5 and not any(w.isdigit() for w in words)
+                                      and any(words == tokens(old) for old in previous)):
+                    problems.append(f"Реплика {index+1} повторяет прошлый выпуск, измени формулировку")
+                    break
+        return problems
+    recent = [old for old in recent if len(old) == 6]
     problems = []
     question = question_key(lines[4])
     if question == ["кому", "довериться"] or any(
@@ -282,14 +297,12 @@ def editorial(facts, key=None):
 
 
 def history_lines(beats):
-    lines = [b["speech"] for b in beats]
-    if len(lines) == 6:
-        return lines
-    question = next((s for s in reversed(lines[:-1]) if s.endswith("?")), lines[-2])
-    return [*lines[:4], question, lines[-1]]
+    return [beat["speech"] for beat in beats]
 
 
 def reviewed(facts, editor=None):
+    if editor is None and facts.get("edition"):
+        from .magazine import editorial as editor
     facts = dict(facts, rubric="premiere" if facts.get("premiere") else rubric())
     # Reserve one episode including all drafts, reviews and repairs.
     path = Path(os.getenv("SHORTS_USAGE_DB", "/app/data/director.sqlite3"))

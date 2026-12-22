@@ -150,8 +150,8 @@ def test_reject_scripts():
 
 
 def test_separate_sentences():
-    subs = d.captions("Кит", [(0, .3, "Он."), (.3, .4, "Следом")], 6)
-    assert not any("Он." in line and "Следом" in line for line in subs.splitlines())
+    from bot.services.shorts_titles import phrases
+    assert [p[2] for p in phrases([(0, .3, "Он."), (.3, .4, "Следом")])] == [["Он."], ["Следом"]]
 
 
 def test_three_drafts_and_edit(monkeypatch):

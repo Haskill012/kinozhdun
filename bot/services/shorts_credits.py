@@ -47,14 +47,39 @@ def talent(item):
             "creators": [p["name"] for p in item.get("created_by", [])[:2]]}
 
 
+def details(item):
+    release = item.get("release_date") or item.get("first_air_date") or ""
+    genres = item.get("genres") or []
+    return dict(year=release[:4], genre=genres[0]["name"].capitalize() if genres else "")
+
+
+def story_facts(item):
+    people = talent(item)
+    credits = item.get("credits") or {}
+    cast = credits.get("cast", [])[:6]
+    makers = item.get("created_by") or [p for p in credits.get("crew", []) if p.get("job") == "Director"]
+    stars = [p["name"] for p in cast if (p.get("popularity") or 0) >= 3][:2]
+    maker = max(makers, key=lambda p: p.get("popularity") or 0, default={})
+    if (maker.get("popularity") or 0) >= 3:
+        stars.append(maker["name"])
+    people["cast"] = [p["name"] for p in cast]
+    if maker and maker.get("name") in stars:
+        people["creators" if item.get("created_by") else "directors"] = [maker["name"]]
+    translations = (item.get("translations") or {}).get("translations", [])
+    original = next((t["data"].get("overview") for t in translations
+                     if t.get("iso_639_1") == "en" and t.get("iso_3166_1") == "US"), None)
+    return dict(**people, required_names=stars, original_overview=original,
+                tagline=item.get("tagline"), **details(item))
+
+
 def enrich(facts):
     kind, ident = facts["format"], int(facts["tmdb_id"])
     if kind not in ("movie", "tv"):
         raise ValueError("Invalid media type")
-    item = tmdb(f"{kind}/{ident}", language="ru-RU", append_to_response="credits")
+    item = tmdb(f"{kind}/{ident}", language="ru-RU", append_to_response="credits,translations")
     if item["id"] != ident:
         raise ValueError("Mismatched film")
-    people = talent(item)
+    people = story_facts(item)
     # Require a person ID and the same credited role on both titles.
     if people["creators"] or people["directors"]:
         person = ((item.get("created_by") or []) or
@@ -78,7 +103,7 @@ def enrich(facts):
                 break
         except (RuntimeError, KeyError, ValueError):
             pass
-    return dict(facts, **people), fetch_mark(item), rating_for(item, date.today())
+    return dict(facts, **people), None, rating_for(item, date.today())
 
 
 def panel(path, logo, rating):

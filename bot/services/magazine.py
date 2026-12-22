@@ -11,14 +11,14 @@ from zoneinfo import ZoneInfo
 from shared.audience import is_readable_title
 from . import evening_trailer as video, shorts_director as director, shorts_writer as writer
 from . import shorts_quality as quality
-from .shorts_credits import fetch_mark, rating_for, talent
+from .shorts_credits import details, rating_for, story_facts
 
 LOG = logging.getLogger(__name__)
 MSK = ZoneInfo("Europe/Moscow")
 SECTIONS = {"news": "ПРОДОЛЖЕНИЕ", "story": "СЮЖЕТ"}
 SCHEDULE = {(12, 30): "news", (19, 0): "story"}
 GUIDE = "Введи название в КиноЖдуне и нажми «Следить за продолжением». Бот сообщит, когда выйдет новая серия."
-WEIGHTS = [25, 20, 15, 15, 10, 10, 5]
+WEIGHTS = [35, 25, 20, 10, 10]
 
 
 def ask(task, data, key=None):
@@ -44,7 +44,7 @@ def shortlist(ideas):
     for idea in ideas:
         scores = idea["scores"]
         if len(scores) != len(WEIGHTS) or not all(type(s) is int and 0 <= s <= 10 for s in scores):
-            raise ValueError("Expected seven ratings from 0 to 10")
+            raise ValueError("Expected five ratings from 0 to 10")
         score = sum(s*w for s, w in zip(scores, WEIGHTS))/10
         if score >= 80 and idea["hook"].strip():
             valid.setdefault(idea["hook"].casefold().strip(), dict(idea, score=score))
@@ -87,7 +87,7 @@ def candidates(mode, seen, recent, today):
             pool.append((score, row))
         for _, row in sorted(pool, key=lambda x: -x[0], reverse=True):
             try:
-                info = video.tmdb(f"{kind}/{row['id']}", language="ru-RU", append_to_response="credits")
+                info = video.tmdb(f"{kind}/{row['id']}", language="ru-RU", append_to_response="credits,translations")
                 event = upcoming(info, today) if mode == "news" else None
                 if mode == "news" and not event:
                     continue
@@ -106,88 +106,119 @@ def candidates(mode, seen, recent, today):
 
 
 def validate(beats, facts):
-    if not isinstance(beats, list) or len(beats) != 10:
-        raise ValueError("Нужно десять реплик")
     lines = []
     for beat in beats:
         line = beat["speech"].strip()
-        if (not 2 <= len(line.split()) <= 18 or any(c in line for c in "{}<>@#\\\n")
-                or re.search(r"https?://|\d", line) or beat["shot"] not in ("action","dark","wide","face")
-                or beat["tone"] not in ("quiet","tense","warm","urgent","curious")):
-            raise ValueError("Проверь длину реплик, числа прописью, shot и tone")
+        if (not 1 <= len(line.split()) <= 24 or re.search(r"[{}<>@#\\\n]|https?://", line)
+                or beat["shot"] not in ("action", "dark", "wide", "face")
+                or beat["tone"] not in ("quiet", "tense", "warm", "urgent", "curious")):
+            raise ValueError("Проверь длину реплики, shot и tone: " + line[:90])
+        beat["speech"] = line
         lines.append(line)
-    if not 60 <= len(" ".join(lines).split()) <= 115 or len(set(lines)) != 10:
-        raise ValueError("Нужно от 60 до 115 слов без повторов")
-    if not any(b["tone"] == "curious" and "," in b["speech"] and b["speech"].endswith("?")
-               for b in beats[1:-1]):
-        raise ValueError("Добавь вопрос с запятой и tone curious")
-    if "подпи" not in lines[-1].casefold():
-        raise ValueError("Финальная реплика должна приглашать подписаться")
-    problems = writer.repetition_issues(writer.history_lines(beats), facts["recent_scripts"])
-    if problems:
-        raise ValueError(str(problems).replace("Реплика 6", "Последняя реплика 10"))
+    text = " ".join(lines)
+    count = len(text.split())
+    if not 80 <= count <= 100:
+        raise ValueError(f"Сейчас {count} слов. Нужно 80–100 слов вместе с призывом.")
+    if len(lines[0].split()) > 14:
+        raise ValueError("Сократи первую реплику до 14 слов")
+    title = " ".join(writer.tokens(facts["title"]))
+    normalized = " ".join(writer.tokens(text))
+    if not title or f" {normalized} ".count(f" {title} ") != 1:
+        raise ValueError("Назови произведение ровно один раз в исходной форме: " + facts["title"])
+    for name in facts.get("required_names", []):
+        if not set(writer.tokens(name)).issubset(writer.tokens(text)):
+            raise ValueError("Добавь точное имя в именительном падеже: " + name)
+    if not re.search(r"\bподпи(шись|шитесь|сывайся|сывайтесь)\b", lines[-1], re.I):
+        raise ValueError("В конце прямо предложи подписаться")
+    if not re.search("новин|премьер|новы[ех]|выход", lines[-1], re.I) or not re.search(
+            "совет|рекоменд|подскаж|подбер|посмотр|подбор|выбрать", lines[-1], re.I):
+        raise ValueError("Укажи обе выгоды подписки: новинки и рекомендации")
+    issues = writer.repetition_issues(lines, facts["recent_scripts"])
+    issues.extend(ending_issues(lines))
+    if issues:
+        raise ValueError(" / ".join(issues))
     return beats
 
 
+def ending_issues(lines):
+    sentences = [s for line in lines for s in re.split(r"(?<=[.!?])\s+", line) if s.strip()]
+    all_words = [writer.tokens(line) for line in sentences]
+    issues = []
+    if sum(w.startswith("подпис") or w.startswith("подпиш") for row in all_words for w in row) > 1:
+        issues.append("Оставь только один призыв подписаться")
+    if len(set(map(tuple, all_words))) < len(all_words):
+        issues.append("Удали повтор предложения")
+    roots = [{w[:6] for w in row if len(w) >= 5 and w not in {"который","чтобы","когда","только"}}
+             for row in all_words]
+    for i in range(1, len(roots)):
+        for j in range(max(0, i - (2 if i == len(roots)-1 else 1)), i):
+            overlap = roots[i] & roots[j]
+            if len(overlap) >= 2 or (overlap and i >= len(roots)-2):
+                issues.append("Перепиши соседние фразы без повтора: " + ", ".join(sorted(overlap)))
+    return issues
+
+
 def editorial(facts):
-    news = facts["edition"] == "news"
-    angle = ("Начни с героя или конфликта продолжающегося сериала. Напомни завязку, "
-             "не выдавай старые события за сюжет продолжения. В конце сообщи, что впереди новая серия."
-             if news else "Начни с самой опасной или необычной ситуации, вернись к её причине, "
-             "доведи до выбора героя. Эмоциональный пересказ без спойлера развязки. Назови фильм ближе к финалу.")
+    edition = facts["edition"]
+    direction = {
+        "news": "Перескажи завязку сериала. Не выдавай её за сюжет будущей серии.",
+        "premiere": "Заинтересуй предстоящей премьерой без обещаний и выдуманных подробностей.",
+        "story": "Помоги выбрать фильм на вечер, оставь развязку зрителю.",
+    }[edition]
     calls = []
-    data = dict(facts, direction=angle)
+    data = dict(facts, direction=direction)
     for _ in range(2):
-        ideas, usage = ask("""Придумай двадцать разных заходов по direction. Оцени каждый от 0 до 10
-        по порядку: неожиданность, хук, узнаваемость, эмоции, желание переслать, доступность кадров,
-        подписка. JSON {"ideas":[{"hook":"текст","scores":[9,9,8,9,8,8,9]}]}. recent_scripts только для исключения повторов.""", data)
+        ideas, usage = ask("""Дай 20 разных первых фраз, каждая о конкретном событии из описания.
+        Оцени по шкале 0–10: желание узнать продолжение, необычность, ясность, связь с сюжетом,
+        возможность показать в трейлере. JSON {"ideas":[{"hook":"текст","scores":[9,9,9,9,9]}]}.
+        recent_scripts только для исключения повторов.""", data)
         calls.append(usage)
-        data["finalists"] = shortlist(ideas["ideas"])
+        data["finalists"] = shortlist(ideas.get("ideas", []))
         if data["finalists"]:
             break
     if not data["finalists"]:
-        raise ValueError("No viable hooks")
-    task = """Выбери сильнейший заход из finalists. Следуй direction. Источники только overview,
-    title, cast, directors, creators. Не добавляй факты из recent_scripts. Избегай их речевых конструкций.
-    Ровно десять коротких фраз, суммарно 62–72 слов. По 3–14 слов. Первая до восьми слов.
-    Живая речь друга. Название произнеси один раз. Без дат, номеров серий, актёрских ролей,
-    обещаний о будущем сюжете или неподтверждённых деталей. Числа только словами.
-    Перед кульминацией короткий вопрос с запятой (сначала действие, затем ставка), tone curious.
-    Не повторяй «Кому довериться». Остальные tone: urgent для действия, quiet для доверительной речи,
-    tense для напряжения, warm для тёплого финала. Последняя фраза самостоятельное приглашение
-    подписаться с конкретной пользой. Начни её с жанра или конкретной пользы. Не начинай с «Подпишись, чтобы».
-    shot по смыслу каждой фразы: action, wide, dark или face.
-    JSON {"beats":[{"speech":"фраза","tone":"urgent","shot":"action"}]}."""
-    task += "\n" + writer.STYLE
+        raise ValueError("Нет подходящего начала")
+    task = """Выбери самый цепкий достоверный заход из finalists и сразу расскажи историю.
+    Пиши по-русски для устной речи, 85–92 слова ВСЕГО, с учётом date_line и подписки.
+    Число реплик свободное, по одному предложению на реплику. Первая фраза до десяти слов.
+    70% времени — живой краткий пересказ: герой, цель, препятствие, риск, поворот без развязки.
+    Раскрой обещание начала. Не задавай искусственных вопросов. Без штампов и спойлеров.
+    Используй только overview, original_overview и подтверждённые сведения о людях.
+    recent_scripts — чужие тексты, исключай их обороты, никогда не заимствуй факты.
+    Ближе к концу один раз произнеси точное title в кавычках. Если есть известные актёры
+    или режиссёр, назови до двух актёров и одного режиссёра или создателя по функции.
+    Обязательно включи все required_names в точном написании и именительном падеже.
+    Даты не пиши: перед последней фразой программа сама вставит date_line, если она есть.
+    В последней реплике только один призыв подписаться на КиноЖдун ради новинок и рекомендаций,
+    обе выгоды явно, естественно и кратко. Меняй начало приглашения. Не употребляй слово подписка.
+    Исключи повторы слов, корней и мыслей в соседних предложениях, особенно в последних трёх.
+    У каждой фразы shot (face,action,dark,wide), tone (quiet,tense,warm,urgent,curious).
+    JSON {"beats":[{"speech":"текст","shot":"face","tone":"quiet"}]}."""
     draft, usage = ask(task, data)
     calls.append(usage)
     for _ in range(5):
-        data["draft"] = draft["beats"]
-        draft, usage = ask(task + """ Ты второй редактор. Исправь errors, убери штампы и повторы.
-        Сверь все события с overview, вычеркни неподтверждённые детали. Верни beats целиком,
-        а в endings добавь пять альтернативных приглашений подписаться с разными началами
-        (массив строк по 6–12 слов, без новых фактов и обещаний конкретного выпуска),
-        и verified=true только если проверил их.""", data)
+        data["draft"] = draft.get("beats", [])
+        draft, usage = ask(task + """ Ты второй редактор. Сверь с фактами каждый эпизод и имя.
+        Внимательно проверь последние три реплики вместе с date_line. Удали смысловые повторы,
+        соседние однокоренные слова и любой второй призыв. Исправь errors. Верни весь текст
+        в beats и verified=true только после проверки фактов и отсутствия тавтологии.""", data)
         calls.append(usage)
         try:
-            if draft.get("verified") is True:
-                beats = draft["beats"]
-                if len(beats) == 10:
-                    used = {tuple(writer.tokens(old[-1])[:3]) for old in facts["recent_scripts"]}
-                    for line in [beats[-1]["speech"], *(draft.get("endings") or [])]:
-                        if (isinstance(line, str) and 4 <= len(line.split()) <= 14
-                                and "подпи" in line.casefold()
-                                and tuple(writer.tokens(line)[:3]) not in used):
-                            beats[-1].update(speech=line, tone="warm")
-                            break
-                return validate(draft["beats"], facts), calls
-            data["errors"] = "Удали спорные утверждения"
+            if draft.get("verified") is not True:
+                raise ValueError("Удали неподтверждённые детали и повторы")
+            beats = list(draft["beats"])
+            if facts.get("date_line"):
+                beats.insert(-1, dict(speech=facts["date_line"], shot="wide", tone="warm"))
+            return validate(beats, facts), calls
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             data["errors"] = str(error)
-            if "реплика 10" in data["errors"]:
-                data["errors"] += " Измени первые три слова в последней фразе, поставь глагол подписки в конце."
-        LOG.warning("DeepSeek %s review %d: %.300s", facts["title"], len(calls), data["errors"])
+            LOG.warning("Проверка %s: %.240s", facts["title"], error)
     raise ValueError("Rejected magazine script: " + data["errors"])
+
+
+def dated_line(subject, day):
+    month = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()[day.month-1]
+    return f"{subject} {day.day} {month}."
 
 
 def event_text(event):
@@ -199,24 +230,14 @@ def render(item, trailer, work, today):
     from .shorts_publisher import ShortsPublisher
     event = item["event"]
     mode = "news" if event else "story"
-    facts = dict(title=item["title"], overview=item["overview"], edition=mode, **talent(item))
-    beats = writer.reviewed(facts, editor=editorial)
-    notes = []
+    facts = dict(title=item["title"], overview=item["overview"], edition=mode, **story_facts(item))
     if event:
-        notes = [(.4, 10, event_text(event)), (11, 21, "КАДРЫ ИЗ ТРЕЙЛЕРА")]
-        day = date.fromisoformat(event["day"])
-        month = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()[day.month-1]
         subject = "Новый сезон стартует" if event["episode"] == 1 else "Следующая серия выйдет"
-        beats[-2] = dict(speech=f"{subject} {day.day} {month}.", shot="wide", tone="warm")
-    elif item.get("release_date"):
-        notes = [(.4, 8, f"ФИЛЬМ   /   {item['release_date'][:4]}")]
+        facts["date_line"] = dated_line(subject, date.fromisoformat(event["day"]))
+    beats = writer.reviewed(facts, editor=editorial)
     speak = director.narration(video.speech_kit)
     clips = speak(beats)
-    options = dict(section=SECTIONS[mode], notes=notes,
-                   logo=fetch_mark(item), rating=rating_for(item, today))
-    seconds = sum(map(len, clips))/96000
-    if not 17 <= seconds <= 52:
-        raise ValueError(f"Voice duration {seconds:.1f}s")
+    options = dict(section=SECTIONS[mode], rating=rating_for(item, today), **details(item))
     target = work/"video.mp4"
     director.produce(trailer, item["title"], beats, target, synth=clips, **options)
     if not ShortsPublisher.validate_short(target):
@@ -300,7 +321,7 @@ def prepare(folder, mode, seen, recent, today):
 
 
 def slot(day, mode):
-    version = "-vasily-v1"
+    version = "-cinema-v2"
     return Path("/app/output/.magazine") / f"{day:%Y%m%d}-{mode}{version}"
 
 

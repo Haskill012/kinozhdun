@@ -13,11 +13,13 @@ def test_magazine_excludes_trailer_credits(monkeypatch):
     import numpy as np
     frames = np.broadcast_to(np.arange(160, dtype=np.uint8)+40, (400,90,160)).copy()
     frames[::2] += 5
-    monkeypatch.setattr(m.director, "ff", lambda *a: frames.tobytes())
+    monkeypatch.setattr(m.director, "ff", lambda *a: np.repeat(frames[..., None], 3, axis=3).tobytes())
     shots = m.director.analyze("trailer", magazine=True)
     assert shots and max(a+b for a,b,*_ in shots) <= 80*.78
-    assert "78,153,411,1" in m.director.captions("Кино", [], 35, "СЮЖЕТ")
-    assert "78,153,480,1" in m.director.captions("Кино", [], 35)
+    green = np.zeros((*frames.shape, 3), dtype=np.uint8)
+    green[..., 1] = frames
+    monkeypatch.setattr(m.director, "ff", lambda *a: green.tobytes())
+    assert not m.director.analyze("trailer", magazine=True)
 
 
 def returning(day="2027-01-03", season=2, episode=1):
@@ -50,41 +52,57 @@ def test_no_unconfirmed_dates(monkeypatch):
     assert not m.still_valid(data, DAY)
 
 
+def example():
+    return [dict(speech=line, shot="face", tone="quiet") for line in [
+        "Джокер обещает убивать по человеку каждый день, пока Бэтмен не снимет маску.",
+        "А ведь недавно Готэм был в шаге от победы над преступностью.",
+        "Лейтенант Гордон и прокурор Харви Дент добились ареста сотен членов мафии.",
+        "Брюс Уэйн уже подумывал уйти на покой.",
+        "Теперь те, кто считал его героем, требуют, чтобы он сдался полиции.",
+        "А сам Джокер уже выбрал новую цель.",
+        "Это Харви Дент — человек, которому Брюс собирался доверить город.",
+        "«Тёмный рыцарь» Кристофера Нолана.",
+        "В главных ролях Кристиан Бэйл и Хит Леджер.",
+        "Подпишись на КиноЖдун, чтобы узнавать о премьерах и получать рекомендации на вечер.",
+    ]]
+
+
 def test_editor_and_history():
-    beats = [dict(speech=f"Вечером герой уезжает далеко из дома искать друга {word}.",
-                  shot="face",tone="quiet") for word in "раз два три четыре пять шесть семь восемь девять десять".split()]
-    beats[6].update(speech="Как спасти друга, если время истекает?",tone="curious")
-    beats[-1].update(speech="Подпишись — подберём ещё фантастику на вечер.",tone="warm")
-    assert m.validate(beats,dict(recent_scripts=[]))
-    compact = [dict(b, speech=b["speech"].replace("далеко из дома ", "")) for b in beats]
-    assert len(" ".join(b["speech"] for b in compact).split()) < 75
-    assert m.validate(compact,dict(recent_scripts=[]))
+    beats = example()
+    facts = dict(title="Тёмный рыцарь", recent_scripts=[], required_names=["Хит Леджер"])
+    assert m.validate(beats, facts)
+    assert len(w.history_lines(beats)) == len(beats)
     with pytest.raises(ValueError):
-        m.validate(beats,dict(recent_scripts=[w.history_lines(beats)]))
-    assert len(m.shortlist([dict(hook=str(i), scores=[i]*7) for i in range(11)])) == 3
+        m.validate(beats, dict(facts, recent_scripts=[w.history_lines(beats)]))
+    with pytest.raises(ValueError):
+        m.validate(beats, dict(facts, required_names=["Майкл Кейн"]))
+    assert len(m.shortlist([dict(hook=str(i), scores=[i]*5) for i in range(11)])) == 3
+    assert m.ending_issues(["Ирония на грани риска.", "Ирония и риск — подпишись на КиноЖдун."])
+    assert m.ending_issues(["Вдвоём они меняют прошлое, рискуя настоящим.",
+                            "Как исправить прошлое, не сломав настоящее?"])
 
 
-def test_editor_replaces_only_repeated_invite(monkeypatch):
-    beats = [dict(speech=f"Вечером герой отправляется искать друга в город {word}.",
-                  shot="face",tone="quiet") for word in "раз два три четыре пять шесть семь восемь девять десять".split()]
-    beats[6].update(speech="Как спасти друга, если время истекает?",tone="curious")
-    beats[-1].update(speech="Подпишись, чтобы получать новые рекомендации.")
-    history = [["Другой сюжет"]*5 + ["Подпишись, чтобы получать обзоры."]]
-    replacement = "Любишь детективы? Тогда подписывайся на наши подборки."
-    responses = iter([dict(ideas=[dict(hook="Заход",scores=[9]*7)]), dict(beats=beats),
-                      dict(beats=beats,verified=True,endings=[replacement])])
-    monkeypatch.setattr(m,"ask",lambda *a:(next(responses),{}))
-    final, _ = m.editorial(dict(edition="story",recent_scripts=history))
-    assert final[-1]["speech"] == replacement
+def test_editor_rechecks_repeated_invite(monkeypatch):
+    beats = example()
+    old = "Подпишись на КиноЖдун, чтобы узнавать о новинках и получать рекомендации."
+    retry = dict(beats[-1], speech="За новинками и рекомендациями на вечер подписывайся на КиноЖдун.")
+    responses = iter([dict(ideas=[dict(hook="Заход", scores=[9]*5)]), dict(beats=beats),
+                      dict(beats=beats, verified=True), dict(beats=beats[:-1]+[retry], verified=True)])
+    monkeypatch.setattr(m, "ask", lambda *a: (next(responses), {}))
+    final, _ = m.editorial(dict(title="Тёмный рыцарь", edition="story", recent_scripts=[["Другой сюжет"]*5+[old]]))
+    assert final[-1] == retry
 
 
 @pytest.mark.parametrize("mode", ["news","story"])
 def test_stage_no_publish(tmp_path, monkeypatch, mode):
     from bot.services.shorts_publisher import ShortsPublisher
     calls = []
-    monkeypatch.setattr(m.writer, "reviewed", lambda *a,**kw: [
-        dict(speech="Поворот сюжета",shot="wide",tone="warm") for _ in range(10)])
-    monkeypatch.setattr(m,"fetch_mark",lambda item:None)
+    def reviewed(facts, **kw):
+        beats = example()
+        if facts.get("date_line"):
+            beats.insert(-1, dict(speech=facts["date_line"], shot="wide", tone="warm"))
+        return beats
+    monkeypatch.setattr(m.writer, "reviewed", reviewed)
     monkeypatch.setattr(ShortsPublisher,"validate_short",staticmethod(lambda p:p.is_file()))
     def produce(source,title,beats,target,**kw):
         calls.append((beats,kw))
