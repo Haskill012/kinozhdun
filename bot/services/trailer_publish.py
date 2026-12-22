@@ -386,6 +386,11 @@ async def prepare_trailer_posts(session_factory, settings, bot: Bot | None = Non
         print(f"trailer: {meta['media_type']} #{meta['tmdb_id']} {meta['title']} — {trailer['url']}", flush=True)
         report = await asyncio.to_thread(build, item, out, source=source)
         if not report:
+            # Короткий тизер/битый ролик не должен пересканироваться каждый час;
+            # сразу закрываем и выбранный трейлер, и остальные версии этого тайтла.
+            failed = [trailer["key"], *(item.get("sibling_keys") or [])]
+            seen.update(failed)
+            journal.remember_skipped(failed)
             continue
         journal.record(report)
         seen.add(trailer["key"])
