@@ -235,7 +235,6 @@ def test_discover_only_upcoming_with_fresh_trailer(monkeypatch):
             # TMDB Discover ждёт параметры с точками — с подчёркиваниями он их молча
             # игнорирует и отдаёт уже вышедшие фильмы.
             assert "primary_release_date.gte" in params
-            assert "vote_count.gte" in params
             assert "primary_release_date_gte" not in params
             if params.get("page") == 1:
                 return {"results": [{"id": 1}, {"id": 2}, {"id": 3}],
@@ -264,3 +263,50 @@ def test_discover_only_upcoming_with_fresh_trailer(monkeypatch):
     items = list(t.discover_candidates(set(), 3))
     assert [item["detail"]["tmdb_id"] for item in items] == [1]
     assert items[0]["trailer"]["key"] == "AAAAAAAAAA1"
+
+
+def test_discover_tv_only_fresh_seasons_and_skips_talk(monkeypatch):
+    from datetime import date, timedelta
+
+    today = date.today()
+    recent = (today - timedelta(days=2)).isoformat() + "T10:00:00.000Z"
+    seasons_meta = {
+        10: [{"season_number": 3, "air_date": (today - timedelta(days=10)).isoformat()}],
+        11: [{"season_number": 1, "air_date": (today - timedelta(days=400)).isoformat()}],
+        12: [{"season_number": 5, "air_date": (today + timedelta(days=5)).isoformat()}],
+    }
+
+    def fake_tmdb(path, **params):
+        if path == "trending/tv/week":
+            return {"results": [
+                {"id": 10, "genre_ids": [18]},
+                {"id": 11, "genre_ids": [18]},
+                {"id": 12, "genre_ids": [10767]},  # ток-шоу — сразу мимо
+                {"id": 13, "genre_ids": [18]},
+            ]}
+        if path in ("trending/tv/day", "trending/movie/week", "trending/movie/day"):
+            return {"results": []}
+        if path == "discover/movie":
+            return {"results": [], "total_pages": 1}
+        if path == "discover/tv":
+            return {"results": [], "total_pages": 1}
+        for tid in (10, 11, 12, 13):
+            if path == f"tv/{tid}":
+                return {"name": f"Сериал {tid}", "first_air_date": "2020-01-01",
+                        "seasons": seasons_meta[tid]}
+            if path == f"tv/{tid}/videos":
+                if tid == 13:
+                    # У этого сериала нет свежего трейлера
+                    return {"results": []}
+                return {"results": [{"official": True, "site": "YouTube",
+                                     "type": "Teaser", "key": f"TVKEY{tid:05d}".ljust(11, "A"),
+                                     "published_at": recent}]}
+            if path == f"tv/{tid}/credits":
+                return {"cast": []}
+        return {}
+
+    monkeypatch.setattr(t, "tmdb", fake_tmdb)
+    items = list(t.discover_candidates(set(), 3))
+    # 10 — свежий сезон; 12 — ток-шоу (отсеяно); 11 — старый сезон; 13 — нет трейлера.
+    assert [item["detail"]["tmdb_id"] for item in items] == [10]
+    assert items[0]["trailer"]["type"] == "Teaser"

@@ -108,7 +108,7 @@ def fresh_trailers(media_type: str, tmdb_id: int, since_days: int) -> list[dict]
     trailers = []
     for video in payload.get("results", []):
         if not (video.get("official") and video.get("site") == "YouTube"
-                and video.get("type") == "Trailer"):
+                and video.get("type") in ("Trailer", "Teaser")):
             continue
         key = video.get("key") or ""
         if not re.fullmatch(r"[A-Za-z0-9_-]{11}", key):
@@ -135,6 +135,29 @@ def is_upcoming(meta: dict, today: date | None = None) -> bool:
     except ValueError:
         return False
     return released > (today or date.today())
+
+
+def tv_season_is_fresh(meta: dict, today: date | None = None,
+                       window_days: int = 30) -> bool:
+    """У сериала стартует или недавно стартовал новый сезон.
+
+    Для сериалов нельзя смотреть на first_air_date: у нового сезона он давно
+    в прошлом. Смотрим на даты старта сезонов: подходит предстоящая дата или
+    старт не раньше чем window_days дней назад.
+    """
+    today = today or date.today()
+    low = today - timedelta(days=window_days)
+    for season in meta.get("seasons") or []:
+        raw = str(season.get("air_date") or "")[:10]
+        if not raw:
+            continue
+        try:
+            started = date.fromisoformat(raw)
+        except ValueError:
+            continue
+        if started >= low:
+            return True
+    return False
 
 
 def detail(media_type: str, tmdb_id: int) -> dict:
@@ -168,35 +191,97 @@ def detail(media_type: str, tmdb_id: int) -> dict:
         "cast": cast,
         "release_date": (data.get("release_date") if media_type == "movie"
                          else data.get("first_air_date")) or "",
+        "status": data.get("status") or "",
+        "seasons": [
+            {"season_number": s.get("season_number"), "air_date": s.get("air_date") or ""}
+            for s in (data.get("seasons") or [])
+        ],
     }
 
 
-def discover_candidates(seen: set, days: int):
-    """Новые трейлеры из TMDB Changes + запасной список популярных премьер."""
-    for media_type in ("movie", "tv"):
-        for tmdb_id in changed_ids(media_type, days):
-            for trailer in fresh_trailers(media_type, tmdb_id, days):
-                if trailer["key"] in seen:
-                    continue
-                meta = detail(media_type, tmdb_id)
-                if meta["title"] and is_upcoming(meta):
-                    yield {"detail": meta, "trailer": trailer}
-    # Запасной источник: свежие популярные премьеры с официальным трейлером.
+TV_JUNK_GENRES = frozenset({10763, 10764, 10766, 10767})  # news/reality/soap/talk
+
+
+def _add_pool(out: list[tuple[str, int]], media_type: str, items: list[dict],
+              *, skip_tv_junk: bool = False) -> None:
+    for item in items or []:
+        if (media_type == "tv" and skip_tv_junk
+                and set(item.get("genre_ids") or []) & TV_JUNK_GENRES):
+            continue
+        try:
+            out.append((media_type, int(item["id"])))
+        except (KeyError, TypeError, ValueError):
+            continue
+
+
+def candidate_pool() -> list[tuple[str, int]]:
+    """Пул «топовых» тайтлов, у которых проверяем выход нового трейлера.
+
+    Это не все новинки TMDB: только популярные будущие фильмы, тренды и
+    актуальные сериалы (новые сезоны). Свежесть самого трейлера проверяется
+    по дате его публикации в fresh_trailers().
+    """
     today = date.today().isoformat()
-    for page in (1, 2, 3):
-        results = tmdb("discover/movie", language="ru-RU", sort_by="popularity.desc",
-                       page=page, include_adult="false",
-                       **{"primary_release_date.gte": today, "vote_count.gte": 100}) or {}
-        for item in results.get("results", []):
-            tmdb_id = int(item["id"])
-            for trailer in fresh_trailers("movie", tmdb_id, days):
-                if trailer["key"] in seen:
-                    continue
-                meta = detail("movie", tmdb_id)
-                if meta["title"] and is_upcoming(meta):
-                    yield {"detail": meta, "trailer": trailer}
-        if page >= results.get("total_pages", page):
+    out: list[tuple[str, int]] = []
+
+    # Фильмы: популярные будущие релизы (только ещё не вышедшие).
+    for page in (1, 2):
+        data = tmdb("discover/movie", language="ru-RU", sort_by="popularity.desc",
+                    page=page, include_adult="false",
+                    **{"primary_release_date.gte": today}) or {}
+        _add_pool(out, "movie", data.get("results") or [])
+        if page >= int(data.get("total_pages") or page):
             break
+
+    # Тренды: свежие/обсуждаемые фильмы и сериалы (в т.ч. новые сезоны).
+    for path, media_type in (("trending/movie/week", "movie"),
+                             ("trending/movie/day", "movie"),
+                             ("trending/tv/week", "tv"),
+                             ("trending/tv/day", "tv")):
+        data = tmdb(path, language="ru-RU") or {}
+        _add_pool(out, media_type, data.get("results") or [], skip_tv_junk=True)
+
+    # Сериалы: в эфире/с новыми сериями; мусорные жанры (ток-шоу, реалити,
+    # мыло, новости) отсекаем.
+    for page in (1, 2):
+        data = tmdb("discover/tv", language="ru-RU", sort_by="popularity.desc", page=page,
+                    include_adult="false",
+                    **{"air_date.gte": today,
+                       "without_genres": "10763,10764,10766,10767"}) or {}
+        _add_pool(out, "tv", data.get("results") or [])
+        if page >= int(data.get("total_pages") or page):
+            break
+
+    unique: list[tuple[str, int]] = []
+    used: set[tuple[str, int]] = set()
+    for pair in out:
+        if pair not in used:
+            used.add(pair)
+            unique.append(pair)
+    return unique
+
+
+def discover_candidates(seen: set, days: int):
+    """Только что вышедшие трейлеры топовых фильмов и новых сезонов сериалов.
+
+    Основной сигнал — дата публикации официального YouTube-трейлера/тизера
+    (published_at) в пределах days. Изменения TMDB (changes) не используем:
+    они не показывают добавление видео. Для фильма требуем релиз в будущем,
+    для сериала — актуальный или предстоящий сезон.
+    """
+    for media_type, tmdb_id in candidate_pool():
+        for trailer in fresh_trailers(media_type, tmdb_id, days):
+            if trailer["key"] in seen:
+                continue
+            meta = detail(media_type, tmdb_id)
+            if not meta["title"]:
+                continue
+            if media_type == "movie":
+                if not is_upcoming(meta):
+                    continue
+            elif not tv_season_is_fresh(meta):
+                continue
+            yield {"detail": meta, "trailer": trailer}
 
 
 def gate(meta: dict, lines: list) -> str:

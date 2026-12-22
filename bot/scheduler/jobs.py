@@ -623,7 +623,7 @@ def setup_scheduler(
         scheduler.add_job(
             trailer_subtitles_job,
             "cron",
-            hour="6,12,18",
+            hour="*",
             minute=10,
             coalesce=True,
             max_instances=1,
