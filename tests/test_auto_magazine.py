@@ -85,11 +85,12 @@ def test_editor_and_history():
 def test_editor_rechecks_repeated_invite(monkeypatch):
     beats = example()
     old = "Подпишись на КиноЖдун, чтобы узнавать о новинках и получать рекомендации."
-    retry = dict(beats[-1], speech="За новинками и рекомендациями на вечер подписывайся на КиноЖдун.")
+    retry = dict(beats[-1], speech=m.INVITES[1])
     responses = iter([dict(ideas=[dict(hook="Заход", scores=[9]*5)]), dict(beats=beats),
-                      dict(beats=beats, verified=True), dict(beats=beats[:-1]+[retry], verified=True)])
+                      dict(beats=beats, verified=True), dict(errors=["Исправь оборот"]),
+                      dict(beats=beats[:-1]+[retry], verified=True), dict(errors=[])])
     monkeypatch.setattr(m, "ask", lambda *a: (next(responses), {}))
-    final, _ = m.editorial(dict(title="Тёмный рыцарь", edition="story", recent_scripts=[["Другой сюжет"]*5+[old]]))
+    final, _ = m.editorial(dict(title="Тёмный рыцарь", overview="Готэм", edition="story", recent_scripts=[["Другой сюжет"]*5+[old]]))
     assert final[-1]["speech"] == m.INVITES[1]
     assert m.ending_issues(["Рассказываем о новинках и даём новые рекомендации."])
 

@@ -125,6 +125,10 @@ def validate(beats, facts):
     normalized = " ".join(writer.tokens(text))
     if not title or f" {normalized} ".count(f" {title} ") != 1:
         raise ValueError("Назови произведение ровно один раз в исходной форме: " + facts["title"])
+    if re.search(r"\b(?:в|из|у|для)\s+[«\"]" + re.escape(facts["title"]), text, re.I):
+        raise ValueError("Перед названием добавь родовое слово: в фильме, в сериале, режиссёр фильма")
+    if re.search(r"супергеройск\w+ ставк|ставки (растут|высоки)|вернуть порядок", text, re.I):
+        raise ValueError("Покажи конкретную опасность из описания вместо общих фраз о ставках и порядке")
     for name in facts.get("required_names", []):
         if not set(writer.tokens(name)).issubset(writer.tokens(text)):
             raise ValueError("Добавь точное имя в именительном падеже: " + name)
@@ -210,6 +214,9 @@ def editorial(facts):
     Даты не пиши: перед последней фразой программа сама вставит date_line, если она есть.
     Оставь упоминание актёров и режиссёра для одной короткой реплики о составе.
     Не давай отдельные характеристики актёров, не приписывай им роли и не описывай работу режиссёра.
+    Пиши как рассказчик. Короткие предложения, конкретные глаголы, простая причинно-следственная связь.
+    Покажи, что меняется в жизни героя и чего он хочет. Не додумывай отсутствующие в описании подробности.
+    Используй «в фильме» или «в сериале» перед несклоняемым названием. Никаких фраз про ставки.
     Начни с действия или парадокса. Не пиши «вот такой заход», «привычный мир», «всё меняется»,
     «ужасающая правда», «лучше увидеть самому». Название включи в естественную фразу.
     Последняя реплика — invite дословно. Если invite пуст, придумай свой финал с одним глаголом
@@ -234,7 +241,19 @@ def editorial(facts):
                 beats[-1] = dict(speech=data["invite"], shot="wide", tone="warm")
             if facts.get("date_line"):
                 beats.insert(-1, dict(speech=facts["date_line"], shot="wide", tone="warm"))
-            return validate(beats, facts), calls
+            validate(beats, facts)
+            audit, usage = ask("""Ты корректор устной русской речи. Проверь готовый текст,
+            включая финал. Отметь только конкретные ошибки: кальки, бессмысленные сочетания,
+            неестественные обороты, фактические ошибки, повтор одной мысли, выдуманные события.
+            Не придирайся к стилистическим предпочтениям и формату дат. Ответ JSON
+            {"errors":[]} или {"errors":["проблемная фраза и естественная замена по фактам"]}.""",
+                               dict(title=facts["title"], overview=facts["overview"],
+                                    original_overview=facts.get("original_overview"),
+                                    lines=writer.history_lines(beats)))
+            calls.append(usage)
+            if audit["errors"]:
+                raise ValueError("Замечания корректора: " + str(audit["errors"])[:500])
+            return beats, calls
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             data["errors"] = str(error)
             if "Сейчас " in data["errors"]:

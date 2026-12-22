@@ -23,7 +23,7 @@ def font(name, size):
 def header(path, title, year, genre, rating):
     panel = Image.new("RGBA", (1080, 1920), "#030609")
     alpha = Image.new("L", (1, 1920))
-    alpha.putdata([round(208 * (1 - y/680)**2) if y < 680 else
+    alpha.putdata([round(224 * (1 - y/680)**1.25) if y < 680 else
                    round(214 * max(0, (y-970)/950)**1.4) for y in range(1920)])
     panel.putalpha(alpha.resize(panel.size))
     draw = ImageDraw.Draw(panel)
@@ -106,8 +106,8 @@ def phrases(words):
 
 
 def layout(group, index):
-    if len(group) == 1:
-        return [(group[0].upper(), "Oswald[wght].ttf", 138, IVORY)]
+    if len(group) == 1 or (len(group) == 2 and group[0].lower() in CONNECTORS):
+        return [(" ".join(group).upper(), "Oswald[wght].ttf", 128, IVORY)]
     def cost(split):
         widths = [len(" ".join(part)) for part in (group[:split], group[split:])]
         return abs(widths[0]-widths[1]) + 25 * (group[split-1].lower() in CONNECTORS)
