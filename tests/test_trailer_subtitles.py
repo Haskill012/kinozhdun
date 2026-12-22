@@ -98,6 +98,30 @@ def test_translate_rejects_broken_response(monkeypatch):
                     {"title": "Фильм"})
 
 
+def test_translate_repairs_only_missing_line(monkeypatch):
+    monkeypatch.setattr(t, "deepseek_api_key", lambda: "sk-test")
+    calls = []
+
+    def fake_request(url, auth, body):
+        calls.append(body)
+        if len(calls) <= 2:
+            rows = [{"i": 0, "text": "Привет"}]
+        else:
+            payload = json.loads(body["messages"][1]["content"])
+            assert payload["lines"] == [
+                {"i": 1, "text": "Second line", "before": "First line"}]
+            rows = [{"i": 1, "text": "Вторая строка"}]
+        content = json.dumps({"lines": rows}, ensure_ascii=False)
+        return json.dumps({"choices": [{"message": {"content": content}}]},
+                          ensure_ascii=False).encode()
+
+    monkeypatch.setattr(t, "request", fake_request)
+    result = t.translate([[0, 1, "First line"], [1, 2, "Second line"]],
+                         {"title": "Фильм"})
+    assert result == {0: "Привет", 1: "Вторая строка"}
+    assert len(calls) == 3
+
+
 def test_context_brief_returns_context_and_sends_lines(monkeypatch):
     monkeypatch.setattr(t, "deepseek_api_key", lambda: "sk-test")
     captured = {}

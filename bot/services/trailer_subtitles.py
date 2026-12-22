@@ -423,7 +423,56 @@ def _deepseek_lines(prompt: str, payload: dict, count: int, max_tokens: int) -> 
             "Не объединяй строки, не пропускай и не переноси текст между ними: "
             "каждая входная строка — отдельный элемент, даже если это обрывок фразы."
         )
-    raise ValueError(f"Translation missing {len(missing)} lines after retry")
+    # Точечный добор: переводим только пропущенные строки с соседями.
+    source_rows = payload.get("lines") or payload.get("original") or []
+    source_by_i = {row.get("i"): row.get("text", "") for row in source_rows
+                   if isinstance(row, dict) and isinstance(row.get("i"), int)}
+    draft_by_i = {row.get("i"): row.get("text", "") for row in (payload.get("draft") or [])
+                  if isinstance(row, dict) and isinstance(row.get("i"), int)}
+    repair_rows = []
+    for i in missing:
+        row = {"i": i, "text": source_by_i.get(i, "")}
+        if i in draft_by_i:
+            row["draft"] = draft_by_i[i]
+        if i - 1 in source_by_i:
+            row["before"] = source_by_i[i - 1]
+        if i + 1 in source_by_i:
+            row["after"] = source_by_i[i + 1]
+        repair_rows.append(row)
+    repair_payload = {k: v for k, v in payload.items()
+                      if k not in ("lines", "original", "draft")}
+    repair_payload["lines"] = repair_rows
+    repair_prompt = prompt + (
+        f"\n\nДОБОР ПРОПУЩЕННЫХ СТРОК. В прошлом ответе отсутствовали строки {missing}. "
+        "Верни JSON с полем lines ТОЛЬКО для этих индексов (ни одной другой строки). "
+        "Поле text — оригинал реплики, draft — черновой перевод (если есть), "
+        "before/after — соседние оригинальные реплики. Не объединяй строки."
+    )
+    repair_body = {
+        "model": os.getenv("TRAILER_SUBTITLE_MODEL", "deepseek-flash"),
+        "thinking": {"type": "disabled"},
+        "temperature": 0,
+        "max_tokens": max_tokens,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": repair_prompt},
+            {"role": "user", "content": json.dumps(repair_payload, ensure_ascii=False)},
+        ],
+    }
+    raw = request("https://api.deepseek.com/chat/completions", "Bearer " + key, repair_body)
+    try:
+        data = json.loads(json.loads(raw)["choices"][0]["message"]["content"])
+    except (ValueError, KeyError, TypeError):
+        data = {}
+    for row in data.get("lines", []):
+        i = row.get("i")
+        text = (row.get("text") or "").strip()
+        if isinstance(i, int) and i in missing and text and len(text) <= 48:
+            result[i] = text
+    missing = [i for i in range(count) if i not in result]
+    if not missing:
+        return result
+    raise ValueError(f"Translation missing {len(missing)} lines after repair")
 
 
 def translate(lines: list, meta: dict, context: str = "") -> dict[int, str]:
