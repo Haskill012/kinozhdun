@@ -360,7 +360,7 @@ def context_brief(lines: list, meta: dict) -> str:
         "model": os.getenv("TRAILER_SUBTITLE_MODEL", "deepseek-flash"),
         "thinking": {"type": "enabled"},
         "temperature": 0,
-        "max_tokens": 2400,
+        "max_tokens": 8000,
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": prompt},
@@ -412,7 +412,7 @@ def translate(lines: list, meta: dict, context: str = "") -> dict[int, str]:
         "model": os.getenv("TRAILER_SUBTITLE_MODEL", "deepseek-flash"),
         "thinking": {"type": "enabled"},
         "temperature": 0,
-        "max_tokens": 4000,
+        "max_tokens": 8000,
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": prompt},
@@ -478,7 +478,7 @@ def polish(lines: list, translated: dict[int, str], meta: dict,
         "model": os.getenv("TRAILER_SUBTITLE_MODEL", "deepseek-flash"),
         "thinking": {"type": "enabled"},
         "temperature": 0,
-        "max_tokens": 5000,
+        "max_tokens": 8000,
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": prompt},
