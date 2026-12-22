@@ -92,27 +92,43 @@ def test_translate_rejects_broken_response(monkeypatch):
                     {"title": "Фильм"})
 
 
-def test_polish_falls_back_for_missing(monkeypatch):
+def test_context_brief_returns_context_and_sends_lines(monkeypatch):
     monkeypatch.setattr(t, "deepseek_api_key", lambda: "sk-test")
+    captured = {}
 
     def fake_request(url, auth, body):
+        captured["body"] = body
         payload = {"choices": [{"message": {"content": json.dumps(
-            {"lines": [{"i": 0, "gender": "female"}, {"i": 1, "gender": "male"}]},
-            ensure_ascii=False)}}]}
+            {"context": "Краткий разбор"}, ensure_ascii=False)}}]}
+        return json.dumps(payload, ensure_ascii=False).encode()
+
+    monkeypatch.setattr(t, "request", fake_request)
+    context = t.context_brief([[0, 1, "I saw it"]],
+                              {"title": "Фильм", "genres": ["Ужасы"]})
+    assert context == "Краткий разбор"
+    user = json.loads(captured["body"]["messages"][1]["content"])
+    assert user["lines"] == [{"i": 0, "text": "I saw it"}]
+    assert user["genres"] == ["Ужасы"]
+
+
+def test_polish_returns_edited_text_and_falls_back_for_missing(monkeypatch):
+    monkeypatch.setattr(t, "deepseek_api_key", lambda: "sk-test")
+    captured = {}
+
+    def fake_request(url, auth, body):
+        captured["body"] = body
+        payload = {"choices": [{"message": {"content": json.dumps(
+            {"lines": [{"i": 0, "text": "Я это увидела"}]}, ensure_ascii=False)}}]}
         return json.dumps(payload, ensure_ascii=False).encode()
 
     monkeypatch.setattr(t, "request", fake_request)
     result = t.polish([[0, 1, "I saw it"], [1, 2, "He came"]],
-                      {0: "Я видел это", 1: "Он пришёл"}, {"title": "Фильм", "cast": []})
-    assert result[0] == "Я видела это"
+                      {0: "Я видел это", 1: "Он пришёл"},
+                      {"title": "Фильм", "cast": []}, "контекст")
+    assert result[0] == "Я это увидела"
     assert result[1] == "Он пришёл"
-
-
-def test_feminize_deterministic():
-    assert t.feminize("Я видел это раньше") == "Я видела это раньше"
-    assert t.feminize("Он сказал, что был рад") == "Он сказала, что была рада"
-    assert t.feminize("Смысл не ясен") == "Смысл не ясен"
-    assert t.feminize("Я испугался и вернулся.") == "Я испугалась и вернулась."
+    user = json.loads(captured["body"]["messages"][1]["content"])
+    assert user["context"] == "контекст"
 
 
 def test_translate_screen_texts_maps(monkeypatch):
