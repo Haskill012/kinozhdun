@@ -242,21 +242,50 @@ async def speech(text, path, rate):
     return words
 
 
+def trailer_graphics(gray, border):
+    """Find review strips and embedded subtitles on the 160x90 proxy."""
+    import cv2
+    import numpy as np
+    slates = np.zeros(len(gray), dtype=bool)
+    subtitles = 0
+    bottom = 90 - border
+    for i, frame in enumerate(gray):
+        if (frame[20:62, 28:132] > 220).sum(axis=1).max() >= 80:
+            slates[i] = True
+        contours, _ = cv2.findContours((frame[18:70] > 185).astype("uint8"),
+                                        cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        for contour in contours:
+            x, y, width, height = cv2.boundingRect(contour)
+            if width >= 40 and 2 <= height <= 12 and x < 90 and x+width > 70:
+                slates[i] = True
+                break
+        band = frame[bottom-12:bottom, 18:-18].astype("int16")
+        transitions = np.count_nonzero(np.abs(np.diff(band, axis=1)) > 58, axis=1)
+        if np.any((transitions >= 12) & ((band > 116).sum(axis=1) >= 10)):
+            subtitles += 1
+    return slates, subtitles >= max(4, len(gray)*.018)
+
+
 def analyze(source, *, magazine=False, framing=None):
     import cv2
     import numpy as np
     raw = ff("-threads", 2, "-i", source, "-t", 210, "-vf", "fps=5,scale=160:90,format=rgb24",
              "-an", "-f", "rawvideo", "-")
     frames_rgb = np.frombuffer(raw, np.uint8).reshape(-1, 90, 160, 3)
+    border = 0
     if framing is not None and len(frames_rgb):
         # Remove persistent letterboxing only, ignoring dark individual scenes.
         active = np.percentile(frames_rgb[::5, :, ::4].max(axis=(2, 3)), 90, axis=0) > 28
         if active.any():
             border = min(int(active.argmax()), int(active[::-1].argmax()), 15)
-            framing["height"] = (90 - 2 * border) / 90
+    graphics, subtitles = trailer_graphics(frames_rgb.mean(axis=3).astype(np.uint8), border)
+    if framing is not None:
+        framing["height"] = (90 - 2 * border - (11 if subtitles else 0)) / 90
+        framing["top"] = border / 90
     rgb = frames_rgb[:, 14:76]
     r, g, b = rgb.transpose(3, 0, 1, 2)
     slate = ((g > 50) & (r < g*.48) & (b < g*.55)).mean((1, 2)) > .55
+    slate |= np.convolve(graphics.astype(int), [1, 1, 1], mode="same")[:len(slate)] > 0
     frames = rgb.mean(axis=3).astype(np.uint8)
     light = frames.mean((1, 2))
     detail = frames.std((1, 2))
@@ -446,7 +475,7 @@ def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
             center = (focus or {}).get(str(start), center)
             height = framing.get("height", 1)
             crop = (f"crop=trunc(ih*{height}*9/32)*2:trunc(ih*{height}/2)*2:"
-                    f"(iw-ow)*{center if center is not None else .5}:(ih-oh)/2,fps=30,setsar=1")
+                    f"(iw-ow)*{center if center is not None else .5}:ih*{framing.get('top', 0)},fps=30,setsar=1")
             if section:
                 gamma = 1.42 if i == 0 and section in ("ДЕТАЛИ", "СЮЖЕТ") else 1.13
                 crop += f",eq=gamma={gamma}:saturation=1.08"

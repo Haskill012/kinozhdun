@@ -22,6 +22,15 @@ def test_magazine_excludes_trailer_credits(monkeypatch):
     assert not m.director.analyze("trailer", magazine=True)
 
 
+def test_quote_strips_and_burned_captions():
+    import numpy as np
+    proxy = np.zeros((20, 90, 160), dtype=np.uint8)
+    proxy[5:9, 42:48, 35:125] = 230
+    proxy[10:16, 74:77, 45:107:2] = 185
+    slates, embedded = m.director.trailer_graphics(proxy, 10)
+    assert embedded and list(np.flatnonzero(slates)) == [5, 6, 7, 8]
+
+
 def returning(day="2027-01-03", season=2, episode=1):
     return dict(status="Returning Series", last_episode_to_air={"id":1},
                 next_episode_to_air=dict(season_number=season,episode_number=episode,air_date=day))
