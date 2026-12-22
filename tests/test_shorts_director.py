@@ -4,6 +4,52 @@ from bot.services import shorts_director as d, shorts_writer as w
 from bot.services.evening_delivery import ranked
 
 
+def test_title_asterisk_is_silent_only_in_speech(tmp_path):
+    calls = []
+    def synth(text, profile):
+        calls.append(text)
+        return bytes(96000)
+
+    beats = [dict(speech="В фильме «Громовержцы*» играет Флоренс Пью."), dict(speech="Финал.")]
+    clips = d.narration(synth)(beats)
+    words = d.dub(beats, tmp_path / "voice.wav", clips)
+    assert calls == ["В фильме «Громовержцы» играет Флоренс Пью.", "Финал."]
+    assert words[2][2] == "«Громовержцы*»"
+
+
+@pytest.mark.parametrize("guide", [False, True])
+def test_export_ducks_trailer_during_speech(tmp_path, monkeypatch, guide):
+    import numpy as np
+    from PIL import Image
+    from bot.services import shorts_titles
+
+    source = tmp_path / "source.mp4"
+    target = tmp_path / "short.mp4"
+    d.ff("-f", "lavfi", "-i", "color=size=320x180:rate=30",
+         "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+         "-t", 15, "-c:v", "libx264", "-c:a", "aac", source)
+    monkeypatch.setattr(d, "frame_faces", lambda source, starts: [None] * len(starts))
+    frame = tmp_path / "000.png"
+    Image.new("RGBA", (32, 32)).save(frame)
+    monkeypatch.setattr(shorts_titles, "animation", lambda words, duration: frame.read_bytes())
+    rate = 48000
+    voice = np.zeros(13 * rate, dtype="<i2")
+    voice[rate:3*rate] = 9000 * np.sin(2*np.pi*1000*np.arange(2*rate)/rate)
+    beats = [dict(speech="Завязка."), dict(speech="Финал.")]
+    d.produce(source, "Громовержцы*", beats, target, guide=guide, frames=tmp_path,
+              synth=[voice[:5*rate].tobytes(), voice[5*rate:].tobytes()], starts=[[1], [6]])
+    pcm = np.frombuffer(d.ff("-i", target, "-ac", 1, "-ar", rate, "-f", "f32le", "-"), "<f4")
+
+    def amplitude(second, hz):
+        window = pcm[second*rate:(second+1)*rate]
+        return 2 * abs(np.fft.rfft(window)[hz]) / rate
+
+    assert amplitude(2, 1000) > .05
+    assert amplitude(4, 440) > .01
+    assert amplitude(2, 440) < amplitude(4, 440) / 2
+    assert amplitude(7, 440) > .01
+
+
 def test_vasily_block_timing_and_cache(tmp_path):
     import wave
     calls = []

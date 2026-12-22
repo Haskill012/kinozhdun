@@ -154,6 +154,11 @@ def split_block(pcm, lines):
     return [pcm[a:b] for a, b in zip(edges, cuts)]
 
 
+def spoken_text(text):
+    # Keep the exact title in editorial checks, captions and artwork.
+    return text.replace("*", "")
+
+
 def narration(synth):
     """One voice per export. Reuse unchanged paragraphs across Scenora versions."""
     from .shorts_quality import PROFILE
@@ -161,7 +166,7 @@ def narration(synth):
     @lru_cache(maxsize=24)
     def block(lines):
         try:
-            pcm = trim_edges(synth(" ".join(lines), profile=PROFILE))
+            pcm = trim_edges(synth(spoken_text(" ".join(lines)), profile=PROFILE))
         except RuntimeError as exc:
             if len(lines) == 1 or "too long text" not in str(exc).lower():
                 raise
@@ -229,7 +234,7 @@ def ff(*args):
 
 async def speech(text, path, rate):
     import edge_tts
-    voice = edge_tts.Communicate(text, "ru-RU-DmitryNeural", rate=rate, boundary="WordBoundary")
+    voice = edge_tts.Communicate(spoken_text(text), "ru-RU-DmitryNeural", rate=rate, boundary="WordBoundary")
     words = []
     with path.open("wb") as stream:
         async for event in voice.stream():
@@ -381,7 +386,7 @@ def dub(beats, path, synth):
     continuous = isinstance(synth, list)
     for index, beat in enumerate(beats):
         line = beat["speech"]
-        audio = synth[index] if continuous else synth(line)
+        audio = synth[index] if continuous else synth(spoken_text(line))
         if len(audio) < 4800:
             raise ValueError("Empty speech")
         tokens = line.split()
@@ -471,7 +476,7 @@ def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
         subtitles = shorts_titles.animation(visible, duration)
         playlist = []
         for i, ((start, length), center) in enumerate(zip(parts, centers, strict=True)):
-            name = f"{i}.mp4"
+            name = f"{i}.mov"
             center = (focus or {}).get(str(start), center)
             height = framing.get("height", 1)
             crop = (f"crop=trunc(ih*{height}*9/32)*2:trunc(ih*{height}/2)*2:"
@@ -480,28 +485,30 @@ def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
                 gamma = 1.42 if i == 0 and section in ("ДЕТАЛИ", "СЮЖЕТ") else 1.13
                 crop += f",eq=gamma={gamma}:saturation=1.08"
             ff("-ss", start, "-threads", 2, "-i", source, "-t", length, "-vf", crop,
-               "-an", "-c:v", "libx264", "-crf", 15, "-preset", "veryfast", "-threads", 2,
+               "-map", "0:v:0", "-map", "0:a:0",
+               "-af", f"afade=d=0.05,afade=t=out:st={max(0, length-.10)}:d=0.09",
+               "-c:a", "pcm_s16le", "-ar", 48000, "-ac", 2,
+               "-c:v", "libx264", "-crf", 15, "-preset", "veryfast", "-threads", 2,
                work / name)
             playlist.append(f"file '{name}'\nduration {length}")
         (work / "list.txt").write_text("\n".join(playlist), encoding="ascii")
-        from .shorts_score import compose
-        compose(work/"score.wav", duration, [a for a in ends if a < duration], guide=cue)
         mix = ("[1:a]highpass=f=65,acompressor=threshold=0.12:ratio=2:attack=10:release=140,"
-               "loudnorm=I=-16:TP=-2:LRA=7,aresample=48000,apad[v];"
-               "[2:a]loudnorm=I=-30:TP=-6:LRA=8,aresample=48000,"
-               f"afade=t=out:st={duration-.7}:d=0.65[m];"
-               "[v][m]amix=inputs=2:normalize=0:duration=shortest,alimiter=limit=0.93[a];"
+               "loudnorm=I=-16:TP=-2:LRA=7,aresample=48000,apad,asplit=2[voice][key];"
+               "[0:a]volume=0.32[bed];"
+               "[bed][key]sidechaincompress=threshold=0.025:ratio=10:attack=12:release=180[duck];"
+               f"[duck][voice]amix=inputs=2:duration=first:normalize=0,afade=t=out:st={duration-.32}:d=0.32,"
+               "alimiter=limit=0.93[a];"
                "[0:v]scale=1080:1920,setsar=1,fps=30,tpad=stop_mode=clone:stop_duration=1[back];"
-               "[back][3:v]overlay=0:0[brand];[brand][4:v]overlay=0:1140:eof_action=pass")
+               "[back][2:v]overlay=0:0[brand];[brand][3:v]overlay=0:1140:eof_action=pass")
         extra = []
         if guide:
             extra = ["-framerate", "30", "-i", str(frames.resolve()/"%03d.png")]
             mix += (f",boxblur=3:1:enable='gte(t,{cue})'[scene];"
-                    f"[5:v]scale=930:-2,format=rgba,fade=in:d=0.16:alpha=1,fade=out:st=7.2:d=0.35:alpha=1,setpts=PTS+{cue}/TB[layer];"
+                    f"[4:v]scale=930:-2,format=rgba,fade=in:d=0.16:alpha=1,fade=out:st=7.2:d=0.35:alpha=1,setpts=PTS+{cue}/TB[layer];"
                     f"[scene][layer]overlay=(W-w)/2:(H-h)/2:enable='gte(t,{cue})'")
         mix += f",fade=t=out:st={duration-.35}:d=0.35[picture]"
         subprocess.run([encoder(), "-nostdin", "-loglevel", "error", "-f", "concat", "-safe", "0",
-                        "-i", "list.txt", "-i", voice.name, "-i", "score.wav", "-i", "header.png",
+                        "-i", "list.txt", "-i", voice.name, "-i", "header.png",
                         "-f", "image2pipe", "-framerate", "30", "-c:v", "png", "-i", "pipe:0", *extra,
                         "-filter_complex_threads", "3", "-filter_complex", mix, "-map", "[picture]", "-map", "[a]",
                         "-t", str(duration), "-c:v", "libx264", "-preset", "veryfast", "-crf", "19",
