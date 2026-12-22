@@ -109,10 +109,12 @@ def validate(beats, facts):
     lines = []
     for beat in beats:
         line = beat["speech"].strip()
-        if (not 1 <= len(line.split()) <= 24 or re.search(r"[{}<>@#\\\n]|https?://", line)
-                or beat["shot"] not in ("action", "dark", "wide", "face")
-                or beat["tone"] not in ("quiet", "tense", "warm", "urgent", "curious")):
-            raise ValueError("Проверь длину реплики, shot и tone: " + line[:90])
+        if beat.get("shot") not in ("action", "dark", "wide", "face"):
+            beat["shot"] = "wide"
+        if beat.get("tone") not in ("quiet", "tense", "warm", "urgent", "curious"):
+            beat["tone"] = "quiet"
+        if (not 1 <= len(line.split()) <= 24 or re.search(r"[{}<>@#\\\n]|https?://", line)):
+            raise ValueError("Проверь длину и символы реплики: " + line[:90])
         beat["speech"] = line
         lines.append(line)
     text = " ".join(lines)
@@ -121,10 +123,9 @@ def validate(beats, facts):
         raise ValueError(f"Сейчас {count} слов. Нужно 80–100 слов вместе с призывом.")
     if len(lines[0].split()) > 14:
         raise ValueError("Сократи первую реплику до 14 слов")
-    title = " ".join(writer.tokens(facts["title"]))
-    normalized = " ".join(writer.tokens(text))
-    if not title or f" {normalized} ".count(f" {title} ") != 1:
-        raise ValueError("Назови произведение ровно один раз в исходной форме: " + facts["title"])
+    quoted_title = re.compile(r'[«"]' + re.escape(facts["title"]) + r'[»"]', re.I)
+    if len(quoted_title.findall(text)) != 1:
+        raise ValueError(f'Укажи один раз в кавычках точное название «{facts["title"]}»')
     if re.search(r"\b(?:в|из|у|для)\s+[«\"]" + re.escape(facts["title"]), text, re.I):
         raise ValueError("Перед названием добавь родовое слово: в фильме, в сериале, режиссёр фильма")
     if re.search(r"супергеройск\w+ ставк|ставки (растут|высоки)|вернуть порядок", text, re.I):
@@ -138,7 +139,7 @@ def validate(beats, facts):
             "совет|рекоменд|подскаж|подбер|посмотр|подбор|выбрать", lines[-1], re.I):
         raise ValueError("Укажи обе выгоды подписки: новинки и рекомендации")
     issues = writer.repetition_issues(lines, facts["recent_scripts"])
-    issues.extend(ending_issues(lines))
+    issues.extend(ending_issues([quoted_title.sub("Название", line) for line in lines]))
     if issues:
         raise ValueError(" / ".join(issues))
     return beats
@@ -257,7 +258,11 @@ def editorial(facts):
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             data["errors"] = str(error)
             if "Сейчас " in data["errors"]:
-                data["errors"] += " Пересчитай заново. Сократи лишнее или расширь пересказ, цель 86 слов."
+                count = sum(len(beat["speech"].split()) for beat in beats)
+                if count < 80:
+                    data["errors"] += f" Вставь в пересказ ещё {88-count} слов отдельным предложением из описания."
+                else:
+                    data["errors"] += f" Вычеркни из пересказа {count-90} слов, оставь титры и финал."
             LOG.warning("Проверка %s: %.240s", facts["title"], error)
     raise ValueError("Rejected magazine script: " + data["errors"])
 

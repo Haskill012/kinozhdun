@@ -72,6 +72,13 @@ def test_editor_and_history():
     facts = dict(title="Тёмный рыцарь", recent_scripts=[], required_names=["Хит Леджер"])
     assert m.validate(beats, facts)
     assert len(w.history_lines(beats)) == len(beats)
+    alternate = example()
+    alternate[6]["speech"] = "Герои собирают братство кольца и отправляются в путь."
+    alternate[7]["speech"] = "Фильм «Властелин колец: Братство кольца»."
+    assert m.validate(alternate, dict(title="Властелин колец: Братство кольца", recent_scripts=[]))
+    alternate[7]["speech"] *= 2
+    with pytest.raises(ValueError):
+        m.validate(alternate, dict(title="Властелин колец: Братство кольца", recent_scripts=[]))
     with pytest.raises(ValueError):
         m.validate(beats, dict(facts, recent_scripts=[w.history_lines(beats)]))
     with pytest.raises(ValueError):
