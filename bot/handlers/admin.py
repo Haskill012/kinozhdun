@@ -2,6 +2,8 @@
 
 import logging
 from aiogram import Router, F
+from aiogram.enums import ParseMode
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -25,6 +27,19 @@ class AdminEditPostState(StatesGroup):
 def is_admin(user_id: int, settings: Settings) -> bool:
     """Проверяет, входит ли пользователь в список администраторов."""
     return user_id in settings.ADMIN_USER_IDS
+
+
+async def edit_admin_message(message: Message, text: str, reply_markup=None) -> None:
+    """Обновить карточку админа: у видео-превью нет текста, правим подпись."""
+    try:
+        if isinstance(message, Message) and message.video is not None:
+            await message.edit_caption(caption=text, reply_markup=reply_markup,
+                                       parse_mode=ParseMode.HTML)
+        else:
+            await message.edit_text(text, reply_markup=reply_markup, parse_mode=ParseMode.HTML)
+    except TelegramBadRequest as error:
+        if "message is not modified" not in str(error).lower():
+            raise
 
 
 def format_pending_post_card(post, current_index: int, total_count: int) -> str:
@@ -164,14 +179,16 @@ async def process_admin_publish(callback: CallbackQuery) -> None:
         success = await publisher.publish_post_by_id(post_id)
 
     if success:
-        await callback.message.edit_text(
+        await edit_admin_message(
+            callback.message,
             f"✅ <b>Публикация #{post_id} успешно отправлена в канал!</b>",
             reply_markup=InlineKeyboardMarkup(
                 inline_keyboard=[[InlineKeyboardButton(text="📋 К очереди", callback_data="admin_q:0")]]
             ),
         )
     else:
-        await callback.message.edit_text(
+        await edit_admin_message(
+            callback.message,
             f"❌ <b>Не удалось опубликовать #{post_id}.</b> Проверьте логи и права бота в канале.",
             reply_markup=InlineKeyboardMarkup(
                 inline_keyboard=[[InlineKeyboardButton(text="📋 К очереди", callback_data="admin_q:0")]]
@@ -196,7 +213,8 @@ async def process_admin_reject(callback: CallbackQuery) -> None:
         await repo.update_channel_post_status(post_id, "rejected")
         await session.commit()
 
-    await callback.message.edit_text(
+    await edit_admin_message(
+        callback.message,
         f"❌ <b>Публикация #{post_id} отклонена.</b>",
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[[InlineKeyboardButton(text="📋 К очереди", callback_data="admin_q:0")]]

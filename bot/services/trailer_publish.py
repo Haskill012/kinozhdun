@@ -434,6 +434,27 @@ async def prepare_trailer_posts(session_factory, settings, bot: Bot | None = Non
     return created
 
 
+def telegram_video_path(video_path: Path) -> Path:
+    """Путь к видео, которое Bot API сможет принять (≤49 МБ).
+
+    Если ролик больше лимита, дожимает его в соседний `-telegram.mp4`
+    (тот же файл потом используется и для публикации в канал).
+    """
+    max_bytes = 49 * 1024 * 1024
+    if video_path.stat().st_size <= max_bytes:
+        return video_path
+    small = video_path.with_name(video_path.stem + "-telegram.mp4")
+    if not small.is_file() or small.stat().st_size > max_bytes:
+        from bot.services.trailer_subtitles import encoder
+
+        subprocess.run(
+            [encoder(), "-nostdin", "-loglevel", "error", "-y", "-i", str(video_path),
+             "-c:v", "libx264", "-preset", "fast", "-crf", "23", "-pix_fmt", "yuv420p",
+             "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(small)],
+            check=True, timeout=900)
+    return small
+
+
 async def publish_trailer_post(post_id: int, session_factory, settings, bot: Bot) -> bool:
     """Публикация трейлера в Telegram-канал (видео + подпись) и отметка post published."""
     from bot.db.repositories import Repository
@@ -457,19 +478,7 @@ async def publish_trailer_post(post_id: int, session_factory, settings, bot: Bot
     kb = InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="🎬 Карточка на сайте", url=link)
     ]])
-    from bot.services.trailer_subtitles import encoder
-
-    send_path = video_path
-    max_bytes = 49 * 1024 * 1024
-    if send_path.stat().st_size > max_bytes:
-        small = send_path.with_name(send_path.stem + "-telegram.mp4")
-        if not small.is_file() or small.stat().st_size > max_bytes:
-            subprocess.run(
-                [encoder(), "-nostdin", "-loglevel", "error", "-y", "-i", str(send_path),
-                 "-c:v", "libx264", "-preset", "fast", "-crf", "23", "-pix_fmt", "yuv420p",
-                 "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(small)],
-                check=True, timeout=900)
-        send_path = small
+    send_path = telegram_video_path(video_path)
     width = height = None
     resolution = str(report.get("resolution", ""))
     if "x" in resolution:

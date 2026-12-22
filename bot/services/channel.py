@@ -278,9 +278,52 @@ class ChannelPublisher:
             f"{post.post_text or ''}"
         )
 
-        for admin_id in self.settings.ADMIN_USER_IDS:
+        video_path = None
+        if post.post_type == "trailer_subtitles":
             try:
-                await self.bot.send_message(chat_id=admin_id, text=msg_text, reply_markup=kb)
+                payload = json.loads(post.payload or "{}")
+                candidate = (payload.get("report") or {}).get("video_path")
+            except (TypeError, ValueError):
+                candidate = None
+            if candidate and Path(candidate).is_file():
+                video_path = candidate
+
+        for admin_id in self.settings.ADMIN_USER_IDS:
+            delivered = False
+            if video_path:
+                try:
+                    from aiogram.types import FSInputFile
+                    from bot.services.trailer_publish import telegram_video_path
+
+                    send_path = await asyncio.to_thread(telegram_video_path, Path(video_path))
+                    caption = msg_text
+                    if telegram_text_length(caption) > 1024:
+                        caption = (
+                            f"🔔 <b>Новая публикация ожидает модерации (#{post.id})</b>\n\n"
+                            f"🎬 <b>{linked_title(post.title, post)}</b>\n"
+                            "▶️ Готовый ролик — во вложении."
+                        )
+                    await self.bot.send_video(
+                        chat_id=admin_id,
+                        video=FSInputFile(str(send_path)),
+                        caption=caption,
+                        parse_mode=ParseMode.HTML,
+                        supports_streaming=True,
+                        reply_markup=kb,
+                        request_timeout=900,
+                    )
+                    delivered = True
+                    if caption != msg_text:
+                        await self.bot.send_message(chat_id=admin_id, text=msg_text,
+                                                    parse_mode=ParseMode.HTML, reply_markup=kb)
+                except Exception as e:
+                    logger.warning(
+                        f"Не удалось отправить видео-превью администратору {admin_id}: {e}")
+            if delivered:
+                continue
+            try:
+                await self.bot.send_message(chat_id=admin_id, text=msg_text,
+                                            parse_mode=ParseMode.HTML, reply_markup=kb)
             except Exception as e:
                 logger.warning(f"Не удалось отправить уведомление администратору {admin_id}: {e}")
 
