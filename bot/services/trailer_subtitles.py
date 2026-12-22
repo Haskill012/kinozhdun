@@ -381,6 +381,51 @@ def context_brief(lines: list, meta: dict) -> str:
     return str(data.get("context") or "").strip()[:4000]
 
 
+def _deepseek_lines(prompt: str, payload: dict, count: int, max_tokens: int) -> dict[int, str]:
+    """Запрос к DeepSeek за строками перевода: строго count элементов, индексы 0..count-1.
+
+    Если модель объединила или пропустила строки — один ретрай с явным напоминанием.
+    """
+    key = deepseek_api_key()
+    if not key:
+        raise ValueError("Missing DeepSeek key")
+    instruction = ""
+    missing: list[int] = []
+    for _attempt in range(2):
+        body = {
+            "model": os.getenv("TRAILER_SUBTITLE_MODEL", "deepseek-flash"),
+            "thinking": {"type": "disabled"},
+            "temperature": 0,
+            "max_tokens": max_tokens,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": prompt + instruction},
+                {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+            ],
+        }
+        raw = request("https://api.deepseek.com/chat/completions", "Bearer " + key, body)
+        try:
+            data = json.loads(json.loads(raw)["choices"][0]["message"]["content"])
+        except (ValueError, KeyError, TypeError):
+            data = {}
+        result: dict[int, str] = {}
+        for row in data.get("lines", []):
+            i = row.get("i")
+            text = (row.get("text") or "").strip()
+            if isinstance(i, int) and 0 <= i < count and text and len(text) <= 48:
+                result[i] = text
+        missing = [i for i in range(count) if i not in result]
+        if not missing:
+            return result
+        instruction = (
+            f"\n\nВНИМАНИЕ: в предыдущем ответе не хватало строк {missing}. "
+            f"Верни заново ВСЕ {count} строк с индексами 0..{count - 1}. "
+            "Не объединяй строки, не пропускай и не переноси текст между ними: "
+            "каждая входная строка — отдельный элемент, даже если это обрывок фразы."
+        )
+    raise ValueError(f"Translation missing {len(missing)} lines after retry")
+
+
 def translate(lines: list, meta: dict, context: str = "") -> dict[int, str]:
     """DeepSeek переводит реплики по смыслу, опираясь на смысловой разбор контекста."""
     key = deepseek_api_key()
@@ -405,45 +450,23 @@ def translate(lines: list, meta: dict, context: str = "") -> dict[int, str]:
         "• Соседние строки — одна сцена: реплика может быть разорвана распознаванием на две "
         "строки, следи за связью. Один говорящий сохраняет выбранный род и обращение "
         "«ты»/«вы».\n"
+        "• Строго сохраняй индексы: каждая входная строка — отдельный элемент ответа. "
+        "Не объединяй соседние строки и не переноси текст между ними, даже если фраза "
+        "оборвана или распознавание исказило слово.\n"
         "Ответ строго JSON: {\"lines\":[{\"i\":0,\"text\":\"...\"},...]} — по одному элементу "
         "на каждую входную строку, все индексы без пропусков."
     )
-    body = {
-        "model": os.getenv("TRAILER_SUBTITLE_MODEL", "deepseek-flash"),
-        "thinking": {"type": "disabled"},
-        "temperature": 0,
-        "max_tokens": 2000,
-        "response_format": {"type": "json_object"},
-        "messages": [
-            {"role": "system", "content": prompt},
-            {"role": "user", "content": json.dumps({
-                "title": meta.get("title", ""),
-                "original_title": meta.get("original_title", ""),
-                "overview": meta.get("overview", "")[:1200],
-                "genres": meta.get("genres", []),
-                "tagline": meta.get("tagline", ""),
-                "cast": meta.get("cast", []),
-                "context": context,
-                "lines": [{"i": i, "text": line[2]} for i, line in enumerate(lines)],
-            }, ensure_ascii=False)},
-        ],
+    payload = {
+        "title": meta.get("title", ""),
+        "original_title": meta.get("original_title", ""),
+        "overview": meta.get("overview", "")[:1200],
+        "genres": meta.get("genres", []),
+        "tagline": meta.get("tagline", ""),
+        "cast": meta.get("cast", []),
+        "context": context,
+        "lines": [{"i": i, "text": line[2]} for i, line in enumerate(lines)],
     }
-    raw = request("https://api.deepseek.com/chat/completions",
-                  "Bearer " + key, body)
-    content = json.loads(raw)["choices"][0]["message"]["content"]
-    data = json.loads(content)
-    translated: dict[int, str] = {}
-    for row in data.get("lines", []):
-        i = row.get("i")
-        text = (row.get("text") or "").strip()
-        if isinstance(i, int) and 0 <= i < len(lines) and text and len(text) <= 48:
-            translated[i] = text
-    missing = [i for i in range(len(lines)) if i not in translated]
-    if len(missing) > max(1, len(lines) // 5):
-        raise ValueError(f"Translation missing {len(missing)} lines")
-    for i in missing:
-        translated[i] = lines[i][2]
-    return translated
+    return _deepseek_lines(prompt, payload, len(lines), 2000)
 
 
 def polish(lines: list, translated: dict[int, str], meta: dict,
@@ -471,43 +494,22 @@ def polish(lines: list, translated: dict[int, str], meta: dict,
         "родовых форм.\n"
         "• Местоимения и обращения (он/она, ты/вы) — по смыслу и context.\n"
         "• Ничего не добавляй и не выдумывай; не объясняй.\n"
+        "• Строго сохраняй индексы: каждая входная строка — отдельный элемент ответа. "
+        "Не объединяй соседние строки и не переноси текст между ними.\n"
         "Ответ строго JSON: {\"lines\":[{\"i\":0,\"text\":\"...\"},...]} — все строки "
         "по порядку, все индексы без пропусков."
     )
-    body = {
-        "model": os.getenv("TRAILER_SUBTITLE_MODEL", "deepseek-flash"),
-        "thinking": {"type": "disabled"},
-        "temperature": 0,
-        "max_tokens": 2600,
-        "response_format": {"type": "json_object"},
-        "messages": [
-            {"role": "system", "content": prompt},
-            {"role": "user", "content": json.dumps({
-                "title": meta.get("title", ""),
-                "original_title": meta.get("original_title", ""),
-                "overview": meta.get("overview", "")[:1200],
-                "genres": meta.get("genres", []),
-                "cast": meta.get("cast", []),
-                "context": context,
-                "original": [{"i": i, "text": line[2]} for i, line in enumerate(lines)],
-                "draft": [{"i": i, "text": text} for i, text in sorted(translated.items())],
-            }, ensure_ascii=False)},
-        ],
+    payload = {
+        "title": meta.get("title", ""),
+        "original_title": meta.get("original_title", ""),
+        "overview": meta.get("overview", "")[:1200],
+        "genres": meta.get("genres", []),
+        "cast": meta.get("cast", []),
+        "context": context,
+        "original": [{"i": i, "text": line[2]} for i, line in enumerate(lines)],
+        "draft": [{"i": i, "text": text} for i, text in sorted(translated.items())],
     }
-    raw = request("https://api.deepseek.com/chat/completions", "Bearer " + key, body)
-    data = json.loads(json.loads(raw)["choices"][0]["message"]["content"])
-    result: dict[int, str] = {}
-    for row in data.get("lines", []):
-        i = row.get("i")
-        text = (row.get("text") or "").strip()
-        if isinstance(i, int) and i in translated and text and len(text) <= 48:
-            result[i] = text
-    missing = [i for i in translated if i not in result]
-    if len(missing) > max(1, len(translated) // 5):
-        raise ValueError(f"Polish missing {len(missing)} lines")
-    for i in missing:
-        result[i] = translated[i]
-    return result
+    return _deepseek_lines(prompt, payload, len(lines), 2600)
 
 
 def translate_screen_texts(texts: list[str], meta: dict, context: str = "") -> dict[int, str]:
