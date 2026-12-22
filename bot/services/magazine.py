@@ -140,10 +140,26 @@ def validate(beats, facts):
     return beats
 
 
+INVITES = (
+    "Подпишись на КиноЖдун — расскажем о премьерах и подскажем, что посмотреть вечером.",
+    "За новинками и рекомендациями на вечер подписывайся на КиноЖдун.",
+    "Чтобы узнавать о премьерах и получать рекомендации, подпишись на КиноЖдун.",
+    "Хочешь следить за новинками и выбирать кино по нашим рекомендациям? Подписывайся на КиноЖдун.",
+    "Подписывайся на КиноЖдун — подберём кино на вечер и расскажем о новинках.",
+    "За рекомендациями и новостями о премьерах подпишись на КиноЖдун.",
+)
+
+
 def ending_issues(lines):
     sentences = [s for line in lines for s in re.split(r"(?<=[.!?])\s+", line) if s.strip()]
     all_words = [writer.tokens(line) for line in sentences]
     issues = []
+    if any(sum(word.startswith("нов") for word in row) > 1 for row in all_words[-3:]):
+        issues.append("Убери повторы новинок и новых рекомендаций")
+    if re.search("вот такой|трещит по швам|однажды вс[её] меняется|лучше увидеть самому|"
+                 "есть над чем подумать|вед[её]т историю|зов[её]т .*неизвестность|события фильма",
+                 " ".join(lines), re.I):
+        issues.append("Убери вводные штампы, оценки и комментарии о сценарии")
     if sum(w.startswith("подпис") or w.startswith("подпиш") for row in all_words for w in row) > 1:
         issues.append("Оставь только один призыв подписаться")
     if len(set(map(tuple, all_words))) < len(all_words):
@@ -167,6 +183,8 @@ def editorial(facts):
     }[edition]
     calls = []
     data = dict(facts, direction=direction)
+    used = {tuple(writer.tokens(old[-1])[:3]) for old in facts["recent_scripts"] if old}
+    data["invite"] = next((s for s in INVITES if tuple(writer.tokens(s)[:3]) not in used), "")
     for _ in range(2):
         ideas, usage = ask("""Дай 20 разных первых фраз, каждая о конкретном событии из описания.
         Оцени по шкале 0–10: желание узнать продолжение, необычность, ясность, связь с сюжетом,
@@ -180,6 +198,7 @@ def editorial(facts):
         raise ValueError("Нет подходящего начала")
     task = """Выбери самый цепкий достоверный заход из finalists и сразу расскажи историю.
     Пиши по-русски для устной речи, 85–92 слова ВСЕГО, с учётом date_line и подписки.
+    Рассчитай объём: примерно 60 слов на хук и пересказ, 12–16 на титры и 10–12 на подписку.
     Число реплик свободное, по одному предложению на реплику. Первая фраза до десяти слов.
     70% времени — живой краткий пересказ: герой, цель, препятствие, риск, поворот без развязки.
     Раскрой обещание начала. Не задавай искусственных вопросов. Без штампов и спойлеров.
@@ -189,8 +208,12 @@ def editorial(facts):
     или режиссёр, назови до двух актёров и одного режиссёра или создателя по функции.
     Обязательно включи все required_names в точном написании и именительном падеже.
     Даты не пиши: перед последней фразой программа сама вставит date_line, если она есть.
-    В последней реплике только один призыв подписаться на КиноЖдун ради новинок и рекомендаций,
-    обе выгоды явно, естественно и кратко. Меняй начало приглашения. Не употребляй слово подписка.
+    Оставь упоминание актёров и режиссёра для одной короткой реплики о составе.
+    Не давай отдельные характеристики актёров, не приписывай им роли и не описывай работу режиссёра.
+    Начни с действия или парадокса. Не пиши «вот такой заход», «привычный мир», «всё меняется»,
+    «ужасающая правда», «лучше увидеть самому». Название включи в естественную фразу.
+    Последняя реплика — invite дословно. Если invite пуст, придумай свой финал с одним глаголом
+    «подпишись» или «подписывайся» ради новинок и рекомендаций КиноЖдуна, меняй начало.
     Исключи повторы слов, корней и мыслей в соседних предложениях, особенно в последних трёх.
     У каждой фразы shot (face,action,dark,wide), tone (quiet,tense,warm,urgent,curious).
     JSON {"beats":[{"speech":"текст","shot":"face","tone":"quiet"}]}."""
@@ -207,11 +230,15 @@ def editorial(facts):
             if draft.get("verified") is not True:
                 raise ValueError("Удали неподтверждённые детали и повторы")
             beats = list(draft["beats"])
+            if data["invite"] and beats and "подпи" in beats[-1]["speech"].casefold():
+                beats[-1] = dict(speech=data["invite"], shot="wide", tone="warm")
             if facts.get("date_line"):
                 beats.insert(-1, dict(speech=facts["date_line"], shot="wide", tone="warm"))
             return validate(beats, facts), calls
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             data["errors"] = str(error)
+            if "Сейчас " in data["errors"]:
+                data["errors"] += " Пересчитай заново. Сократи лишнее или расширь пересказ, цель 86 слов."
             LOG.warning("Проверка %s: %.240s", facts["title"], error)
     raise ValueError("Rejected magazine script: " + data["errors"])
 
@@ -230,6 +257,9 @@ def render(item, trailer, work, today):
     from .shorts_publisher import ShortsPublisher
     event = item["event"]
     mode = "news" if event else "story"
+    framing = {}
+    shots = director.analyze(trailer, magazine=True, framing=framing)
+    director.continuous_parts(shots, 35)
     facts = dict(title=item["title"], overview=item["overview"], edition=mode, **story_facts(item))
     if event:
         subject = "Новый сезон стартует" if event["episode"] == 1 else "Следующая серия выйдет"
@@ -237,7 +267,8 @@ def render(item, trailer, work, today):
     beats = writer.reviewed(facts, editor=editorial)
     speak = director.narration(video.speech_kit)
     clips = speak(beats)
-    options = dict(section=SECTIONS[mode], rating=rating_for(item, today), **details(item))
+    options = dict(section=SECTIONS[mode], rating=rating_for(item, today),
+                   analysis=(shots, framing), **details(item))
     target = work/"video.mp4"
     director.produce(trailer, item["title"], beats, target, synth=clips, **options)
     if not ShortsPublisher.validate_short(target):
@@ -272,14 +303,15 @@ def build(work, mode, seen, recent, today):
             from .premiere_trailer import HD_TRAILER_FORMAT
             if not video.download_trailer(url, trailer, format_selector=HD_TRAILER_FORMAT):
                 continue
-            tried.add(item["id"])
-            attempts += 1
             result = render(item, trailer, work, today)
             LOG.info("Magazine %s ready: %s", mode, item["title"])
             return result
         except Exception as exc:
             LOG.warning("Magazine %s skipped TMDB %s (%s)", mode, item["id"],
                         str(exc)[:120] if isinstance(exc, ValueError) else type(exc).__name__)
+            if not isinstance(exc, director.ShortTrailer):
+                tried.add(item["id"])
+                attempts += 1
             if attempts >= 3:
                 break
         finally:

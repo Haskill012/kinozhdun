@@ -90,7 +90,8 @@ def test_editor_rechecks_repeated_invite(monkeypatch):
                       dict(beats=beats, verified=True), dict(beats=beats[:-1]+[retry], verified=True)])
     monkeypatch.setattr(m, "ask", lambda *a: (next(responses), {}))
     final, _ = m.editorial(dict(title="Тёмный рыцарь", edition="story", recent_scripts=[["Другой сюжет"]*5+[old]]))
-    assert final[-1] == retry
+    assert final[-1]["speech"] == m.INVITES[1]
+    assert m.ending_issues(["Рассказываем о новинках и даём новые рекомендации."])
 
 
 @pytest.mark.parametrize("mode", ["news","story"])
@@ -108,6 +109,7 @@ def test_stage_no_publish(tmp_path, monkeypatch, mode):
         calls.append((beats,kw))
         target.write_bytes(b"media")
     monkeypatch.setattr(m.director,"produce",produce)
+    monkeypatch.setattr(m.director, "analyze", lambda *a, **kw: [(0, 45)])
     item = dict(title="Загадка",id=2,overview="Загадка",studio="studio",
                 media_type="tv" if mode=="news" else "movie",
                 event=m.upcoming(returning(),DAY) if mode=="news" else None)

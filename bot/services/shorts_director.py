@@ -284,6 +284,25 @@ def analyze(source, *, magazine=False, framing=None):
     return shots
 
 
+class ShortTrailer(ValueError):
+    """Insufficient usable footage. Try a different trailer before generating a script."""
+
+
+def continuous_parts(shots, duration):
+    """Pack safe intervals for trailers with too few high-scoring scene matches."""
+    parts = []
+    remaining = duration
+    for start, length, *_ in shots:
+        if parts and start < sum(parts[-1]) - .001:
+            continue
+        take = min(length, remaining)
+        parts.append((start, take))
+        remaining -= take
+        if remaining <= .001:
+            return parts
+    raise ShortTrailer(f"Only {duration-remaining:.1f}s of clean trailer footage")
+
+
 def plan(shots, beats, ends):
     parts = []
     cursor = 0
@@ -375,7 +394,7 @@ def timed_parts(starts, ends):
 
 def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
             guide=False, score=None, series=False, frames=None, logo=None, rating=None,
-            starts=None, section=None, notes=(), focus=None, year=None, genre=None):
+            starts=None, section=None, notes=(), focus=None, year=None, genre=None, analysis=None):
     from . import shorts_titles
     from .scenora_guide import DURATION, tracking_frames
     source, target = source.resolve(), target.resolve()
@@ -404,7 +423,11 @@ def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
                 frames = work / "frames"
                 tracking_frames(frames, title, DURATION, series)
         framing = {}
-        shots = [] if starts else [s for s in analyze(source, magazine=True, framing=framing)
+        if analysis is not None:
+            shots, framing = analysis
+        else:
+            shots = [] if starts else analyze(source, magazine=True, framing=framing)
+        shots = [s for s in shots
                  if all(s[0] >= b or s[0] + s[1] <= a for a, b in exclude)]
         try:
             parts = (timed_parts(starts, ends + [duration]) if starts else
@@ -412,19 +435,7 @@ def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
         except ValueError:
             if starts:
                 raise
-            # Short trailer: pack consecutive safe intervals without gaps from greedy picks.
-            parts = []
-            remaining = duration
-            for start, length, *_ in shots:
-                if parts and start < sum(parts[-1]) - .001:
-                    continue
-                take = min(length, remaining)
-                parts.append((start, take))
-                remaining -= take
-                if remaining <= .001:
-                    break
-            if remaining > .001:
-                raise
+            parts = continuous_parts(shots, duration)
         centers = frame_faces(source, [a for a, _ in parts])
         visible = [w for w in words if cue is None or w[0] < cue]
         shorts_titles.header(work/"header.png", title, year, genre, rating)
