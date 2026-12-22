@@ -204,3 +204,63 @@ def test_journal_persists(tmp_path):
     reloaded = t.Journal(tmp_path)
     assert "abc123def45" in reloaded.seen()
     assert (tmp_path / "journal.json").is_file()
+
+
+def test_is_upcoming_rejects_released_and_unknown():
+    from datetime import date
+
+    today = date(2026, 12, 22)
+    assert t.is_upcoming({"release_date": "2026-12-23"}, today) is True
+    assert t.is_upcoming({"release_date": "2026-12-22"}, today) is False
+    assert t.is_upcoming({"release_date": "2026-07-29"}, today) is False
+    assert t.is_upcoming({"release_date": ""}, today) is False
+    assert t.is_upcoming({"release_date": "кривая-дата"}, today) is False
+
+
+def test_discover_only_upcoming_with_fresh_trailer(monkeypatch):
+    from datetime import date, timedelta
+
+    today = date.today()
+    recent = (today - timedelta(days=1)).isoformat() + "T10:00:00.000Z"
+    old = (today - timedelta(days=100)).isoformat() + "T10:00:00.000Z"
+
+    def trailer(key, published):
+        return {"official": True, "site": "YouTube", "type": "Trailer",
+                "key": key, "published_at": published}
+
+    def fake_tmdb(path, **params):
+        if path.endswith("/changes"):
+            return {"results": []}
+        if path == "discover/movie":
+            # TMDB Discover ждёт параметры с точками — с подчёркиваниями он их молча
+            # игнорирует и отдаёт уже вышедшие фильмы.
+            assert "primary_release_date.gte" in params
+            assert "vote_count.gte" in params
+            assert "primary_release_date_gte" not in params
+            if params.get("page") == 1:
+                return {"results": [{"id": 1}, {"id": 2}, {"id": 3}],
+                        "total_pages": 1}
+            return {"results": [], "total_pages": 1}
+        if path == "movie/1":
+            return {"title": "Будущий фильм",
+                    "release_date": (today + timedelta(days=30)).isoformat()}
+        if path == "movie/2":
+            return {"title": "Уже вышел",
+                    "release_date": (today - timedelta(days=1)).isoformat()}
+        if path == "movie/3":
+            return {"title": "Будущий фильм со старым трейлером",
+                    "release_date": (today + timedelta(days=30)).isoformat()}
+        if path == "movie/1/videos":
+            return {"results": [trailer("AAAAAAAAAA1", recent)]}
+        if path == "movie/2/videos":
+            return {"results": [trailer("AAAAAAAAAA2", recent)]}
+        if path == "movie/3/videos":
+            return {"results": [trailer("AAAAAAAAAA3", old)]}
+        if path.endswith("/credits"):
+            return {"cast": []}
+        return {}
+
+    monkeypatch.setattr(t, "tmdb", fake_tmdb)
+    items = list(t.discover_candidates(set(), 3))
+    assert [item["detail"]["tmdb_id"] for item in items] == [1]
+    assert items[0]["trailer"]["key"] == "AAAAAAAAAA1"

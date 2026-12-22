@@ -120,6 +120,23 @@ def fresh_trailers(media_type: str, tmdb_id: int, since_days: int) -> list[dict]
     return trailers
 
 
+def is_upcoming(meta: dict, today: date | None = None) -> bool:
+    """Только ещё не вышедшие тайтлы.
+
+    Трейлеры к уже вышедшим фильмам/сериалам не берём: рубрика про свежие
+    трейлеры, а не про пересказ вышедшего кино. Если дата релиза неизвестна,
+    тоже пропускаем — иначе нельзя гарантировать «только новые».
+    """
+    raw = str(meta.get("release_date") or "").strip()
+    if not raw:
+        return False
+    try:
+        released = date.fromisoformat(raw[:10])
+    except ValueError:
+        return False
+    return released > (today or date.today())
+
+
 def detail(media_type: str, tmdb_id: int) -> dict:
     try:
         data = tmdb(f"{media_type}/{tmdb_id}", language="ru-RU") or {}
@@ -162,21 +179,21 @@ def discover_candidates(seen: set, days: int):
                 if trailer["key"] in seen:
                     continue
                 meta = detail(media_type, tmdb_id)
-                if meta["title"]:
+                if meta["title"] and is_upcoming(meta):
                     yield {"detail": meta, "trailer": trailer}
     # Запасной источник: свежие популярные премьеры с официальным трейлером.
     today = date.today().isoformat()
     for page in (1, 2, 3):
         results = tmdb("discover/movie", language="ru-RU", sort_by="popularity.desc",
                        page=page, include_adult="false",
-                       primary_release_date_gte=today, vote_count_gte=100) or {}
+                       **{"primary_release_date.gte": today, "vote_count.gte": 100}) or {}
         for item in results.get("results", []):
             tmdb_id = int(item["id"])
-            for trailer in fresh_trailers("movie", tmdb_id, 400):
+            for trailer in fresh_trailers("movie", tmdb_id, days):
                 if trailer["key"] in seen:
                     continue
                 meta = detail("movie", tmdb_id)
-                if meta["title"]:
+                if meta["title"] and is_upcoming(meta):
                     yield {"detail": meta, "trailer": trailer}
         if page >= results.get("total_pages", page):
             break
