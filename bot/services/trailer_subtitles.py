@@ -410,9 +410,9 @@ def translate(lines: list, meta: dict, context: str = "") -> dict[int, str]:
     )
     body = {
         "model": os.getenv("TRAILER_SUBTITLE_MODEL", "deepseek-flash"),
-        "thinking": {"type": "enabled"},
+        "thinking": {"type": "disabled"},
         "temperature": 0,
-        "max_tokens": 8000,
+        "max_tokens": 2000,
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": prompt},
@@ -476,9 +476,9 @@ def polish(lines: list, translated: dict[int, str], meta: dict,
     )
     body = {
         "model": os.getenv("TRAILER_SUBTITLE_MODEL", "deepseek-flash"),
-        "thinking": {"type": "enabled"},
+        "thinking": {"type": "disabled"},
         "temperature": 0,
-        "max_tokens": 8000,
+        "max_tokens": 2600,
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": prompt},
