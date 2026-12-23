@@ -1009,9 +1009,14 @@ def build(item: dict, output_root: Path, *, source: str = "", fresh: bool = Fals
         finished.replace(target)
     report = {
         "title": meta["title"],
+        "original_title": meta.get("original_title") or "",
         "tmdb_id": meta["tmdb_id"],
         "media_type": meta["media_type"],
         "studio": meta["studio"],
+        "overview": meta.get("overview") or "",
+        "genres": meta.get("genres") or [],
+        "cast": [c.get("name") for c in (meta.get("cast") or []) if c.get("name")],
+        "context_brief": brief,
         "youtube_url": trailer["url"],
         "youtube_key": trailer["key"],
         "published_at": trailer.get("published_at", ""),

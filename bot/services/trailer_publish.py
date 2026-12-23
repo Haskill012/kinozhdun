@@ -50,10 +50,13 @@ def site_url(report: dict) -> str:
 def caption(report: dict) -> str:
     title = html.escape(report.get("title") or "")
     link = site_url(report)
-    return (f"🎬 <b>{title}</b> — новый трейлер с русскими субтитрами\n\n"
-            f"Официальный трейлер с переводом диалогов и надписей на экране.\n"
-            f"🔗 Карточка на сайте: {link}\n\n"
-            f"#трейлер #кинождун #кино")
+    hook = html.escape(str(report.get("caption_hook") or "").strip())
+    parts = [f"🔥 <b>{title}</b> — уже с русскими субтитрами"]
+    if hook:
+        parts.append(hook)
+    parts.append(f"🎬 Смотреть трейлер: {link}")
+    parts.append("#трейлер #кинождун #кино")
+    return "\n\n".join(parts)
 
 
 def content_hash_for(youtube_key: str) -> str:
@@ -63,10 +66,66 @@ def content_hash_for(youtube_key: str) -> str:
 def _vk_plain_caption(report: dict) -> str:
     """Текст для стены VK (без HTML-разметки)."""
     title = report.get("title") or "Трейлер"
-    return (f"🎬 {title} — новый трейлер с русскими субтитрами\n\n"
-            f"Официальный трейлер с переводом диалогов и надписей на экране.\n"
-            f"🔗 Карточка на сайте: {site_url(report)}\n\n"
-            f"#трейлер #кинождун #кино")
+    hook = str(report.get("caption_hook") or "").strip()
+    parts = [f"🔥 {title} — уже с русскими субтитрами"]
+    if hook:
+        parts.append(hook)
+    parts.append(f"🎬 Смотреть трейлер: {site_url(report)}")
+    parts.append("#трейлер #кинождун #кино")
+    return "\n\n".join(parts)
+
+
+def trailer_hook(report: dict) -> str:
+    """Короткое живое описание к посту о трейлере (DeepSeek, по смыслу сюжета)."""
+    from bot.services.shorts_writer import api_key as deepseek_api_key
+    from bot.services.youtube_scene import request
+
+    key = deepseek_api_key()
+    if not key:
+        return ""
+    prompt = (
+        "Ты — автор Telegram-канала «КиноЖдун» о кино. Напиши короткое описание к посту "
+        "о новом трейлере: 1–2 предложения, не больше 220 знаков.\n"
+        "Правила:\n"
+        "• Пиши живо и по-человечески, как совет другу: без канцелярита и штампов.\n"
+        "• Зацепи зрителя: интрига, вопрос или самый яркий факт из сюжета / состава / студии.\n"
+        "• Не пересказывай сюжет целиком, без спойлеров. Только факты из данных — "
+        "ничего не выдумывай.\n"
+        "• Не пиши технические фразы вроде «официальный трейлер», не упоминай перевод, "
+        "субтитры и надписи на экране.\n"
+        "• Не начинай с названия фильма — оно уже в заголовке. Без эмодзи, хештегов и мата.\n"
+        "Если данных мало — напиши короткий интригующий вопрос без выдуманных подробностей.\n"
+        "Ответ строго JSON: {\"hook\": \"...\"}."
+    )
+    body = {
+        "model": os.getenv("TRAILER_SUBTITLE_MODEL", "deepseek-flash"),
+        "thinking": {"type": "disabled"},
+        "temperature": 0.7,
+        "max_tokens": 500,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": prompt},
+            {"role": "user", "content": json.dumps({
+                "title": report.get("title") or "",
+                "original_title": report.get("original_title") or "",
+                "overview": (report.get("overview") or "")[:1200],
+                "genres": report.get("genres") or [],
+                "studio": report.get("studio") or "",
+                "cast": report.get("cast") or [],
+                "context": report.get("context_brief") or "",
+            }, ensure_ascii=False)},
+        ],
+    }
+    try:
+        raw = request("https://api.deepseek.com/chat/completions", "Bearer " + key, body)
+        data = json.loads(json.loads(raw)["choices"][0]["message"]["content"])
+        hook = str(data.get("hook") or "").strip()
+    except Exception as error:
+        logger.warning("trailer hook failed: %s", error)
+        return ""
+    if not hook or len(hook) > 300:
+        return ""
+    return hook.replace("\n", " ").strip()
 
 
 VK_ID_AUTH_URL = "https://id.vk.ru/authorize"
@@ -401,6 +460,7 @@ async def prepare_trailer_posts(session_factory, settings, bot: Bot | None = Non
         if not video_path.is_absolute():
             video_path = (ROOT / video_path).resolve()
         report["video_path"] = str(video_path)
+        report["caption_hook"] = await asyncio.to_thread(trailer_hook, report)
 
         async with session_factory() as session:
             repo = Repository(session)

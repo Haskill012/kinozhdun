@@ -404,3 +404,29 @@ def test_journal_remember_skipped(tmp_path):
     journal.record({"youtube_key": "MAINKEYAAAA", "title": "Тест"})
     journal.remember_skipped(["SIBLINGAAAA", "MAINKEYAAAA"])
     assert {"MAINKEYAAAA", "SIBLINGAAAA"} <= t.Journal(tmp_path).seen()
+
+
+def test_caption_new_heading_and_hook():
+    from bot.services import trailer_publish as tp
+
+    text = tp.caption({"title": "Тест", "tmdb_id": 1, "media_type": "movie",
+                       "caption_hook": "Живое описание."})
+    assert text.startswith("🔥 <b>Тест</b> — уже с русскими субтитрами")
+    assert "Живое описание." in text
+    assert "Официальный трейлер" not in text
+    assert "Смотреть трейлер:" in text
+
+
+def test_trailer_hook_parses_response(monkeypatch):
+    from bot.services import trailer_publish as tp
+    from bot.services import shorts_writer, youtube_scene
+
+    monkeypatch.setattr(shorts_writer, "api_key", lambda: "sk-test")
+
+    def fake_request(url, auth, body):
+        content = json.dumps({"hook": "Живое описание."}, ensure_ascii=False)
+        return json.dumps({"choices": [{"message": {"content": content}}]},
+                          ensure_ascii=False).encode()
+
+    monkeypatch.setattr(youtube_scene, "request", fake_request)
+    assert tp.trailer_hook({"title": "Фильм"}) == "Живое описание."
