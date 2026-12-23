@@ -13,6 +13,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from bot.config import Settings
 from bot.db.repositories import Repository
 from bot.services.channel import ChannelPublisher
+from bot.services.shorts_alerts import alert
 from bot.services.tmdb import TMDBClient
 from bot.services.tracker import TrackerService
 from bot.services.social_editorial import catalog_candidates, resolve_catalog_item
@@ -231,16 +232,24 @@ async def daily_shorts_job(
     """Ежедневное создание и дистрибуция вертикального шортса (Shorts/Reels/Clips) о главной премьере."""
     if not getattr(settings, "SHORTS_ENABLED", True) or not getattr(settings, "SHORTS_AUTO_PUBLISH", True):
         return
-    logger.info("Запуск ежедневной генерации премьерного шортса...")
+    if not (getattr(settings, "CHANNEL_POSTING_ENABLED", True)
+            and getattr(settings, "CHANNEL_AUTO_PUBLISH", True)):
+        return
+    label = {"news": "Продолжение", "story": "Кино на вечер"}.get(edition, "Премьера")
+    slot = datetime.now(ZoneInfo("Europe/Moscow")).strftime("%d.%m %H:%M МСК")
+    post = None
+    reason = "нет готового ролика после отбора и проверки качества"
+    logger.info("Запуск шортса %s, %s", label, slot)
     try:
         publisher = ChannelPublisher(session_factory, settings, bot, tmdb_client=tmdb_client)
         from bot.services.shorts_writer import enabled
         if not enabled():
-            logger.error("Шортс пропущен: DeepSeek или режиссёр недоступен.")
+            reason = "DeepSeek или режиссёр недоступен"
             return
         from bot.services.shorts_slot import publish_reserved_slot
         reserved, post = await publish_reserved_slot(publisher)
         if reserved:
+            reason = "не удалось выпустить зарезервированный ролик"
             logger.info("Результат зарезервированного слота: %s", getattr(post, "status", None))
             return
         if edition:
@@ -265,7 +274,13 @@ async def daily_shorts_job(
         else:
             logger.info("Кандидатов для ежедневного шортса не найдено или шортс на сегодня уже опубликован.")
     except Exception as e:
+        reason = f"ошибка обработки ({type(e).__name__})"
         logger.error(f"Ошибка при создании ежедневного шортса: {e}", exc_info=True)
+    finally:
+        if getattr(post, "status", None) != "published":
+            if post is not None:
+                reason = f"пост №{post.id}, статус {post.status}"
+            await alert(bot, settings, f"{slot} · {label}. Публикация не подтверждена — {reason}.")
 
 
 async def trailer_subtitles_job(bot: Bot, session_factory, settings: Settings) -> None:
@@ -592,10 +607,27 @@ def setup_scheduler(
         replace_existing=True,
     )
 
+    from apscheduler.events import EVENT_JOB_MISSED, EVENT_JOB_MAX_INSTANCES
     from bot.services.magazine import SCHEDULE, prepare_job
+
+    def report_skipped_slot(event):
+        if event.job_id.startswith("channel_daily_shorts_") and settings.SHORTS_AUTO_PUBLISH and settings.SHORTS_ENABLED:
+            times = (event.scheduled_run_times if event.code == EVENT_JOB_MAX_INSTANCES
+                     else [event.scheduled_run_time])
+            for when in times:
+                stamp = when.astimezone(ZoneInfo("Europe/Moscow")).strftime("%d.%m %H:%M МСК")
+                scheduler.add_job(alert, args=[bot, settings, f"{stamp}. Планировщик пропустил выпуск."])
+
+    scheduler.add_listener(report_skipped_slot, EVENT_JOB_MISSED | EVENT_JOB_MAX_INSTANCES)
     shorts_slots = getattr(settings, "SHORTS_SCHEDULE_SLOTS", ((10, 0), *SCHEDULE))
     for idx, (sh_hour, sh_min) in enumerate(shorts_slots):
         edition = SCHEDULE.get((sh_hour, sh_min))
+        hour, minute = divmod((sh_hour*60+sh_min-90) % 1440, 60)
+        scheduler.add_job(prepare_job, "cron", hour=hour, minute=minute,
+                          coalesce=True, max_instances=1, misfire_grace_time=600,
+                          kwargs=dict(session_factory=session_factory, settings=settings,
+                                      mode=f"reserve-{sh_hour:02d}{sh_min:02d}"),
+                          id=f"shorts_reserve_{idx}", replace_existing=True)
         if edition:
             hour, minute = divmod(sh_hour*60+sh_min-45, 60)
             scheduler.add_job(prepare_job, "cron", hour=hour, minute=minute,

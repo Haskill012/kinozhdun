@@ -112,17 +112,16 @@ async def publish_evening_short(publisher, prepared=None, *, reserved=None, manu
             folder = magazine.slot(today, edition)
             if edition == "morning":
                 edition = "story"
-            manifest = folder/"magazine.json"
+            data = await asyncio.to_thread(magazine.verified_slot, folder, edition, seen, recent, today)
+            if not data:
+                backup = await asyncio.to_thread(magazine.reserve, today, seen, recent)
+                if backup:
+                    folder, data = backup
+                    logger.info("Используем проверенный резерв %s", folder.name)
             result = None
-            if manifest.is_file():
-                data = json.loads(manifest.read_text(encoding="utf8"))
-                item = data["item"]
-                if (data["card"]["edition"] == edition and item["id"] not in seen[item["media_type"]]
-                        and franchise(item["title"]) not in recent
-                        and await asyncio.to_thread(magazine.still_valid, data, today)
-                        and await asyncio.to_thread(magazine.ready, folder, data)):
-                    reserved = folder
-                    result = item, data["card"], None, folder/"video.mp4"
+            if data:
+                reserved = folder
+                result = data["item"], data["card"], None, folder/"video.mp4"
             if not result:
                 data = await asyncio.to_thread(magazine.build, work, edition, seen, recent, today)
                 if not data and edition == "news":

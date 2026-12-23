@@ -52,7 +52,7 @@ def test_schedule(monkeypatch, enabled, status, edition, expected):
 
 @pytest.mark.parametrize("success", [False, True])
 def test_reject_retry_and_skip(monkeypatch, tmp_path, caplog, success):
-    items = [({"id": n, "title": str(n)}, "abcdefghijk") for n in (1, 1, 2, 3, 4)]
+    items = [({"id": n, "title": str(n)}, "abcdefghijk") for n in (1, 1, 2, 3, 4, 5, 6, 7)]
     monkeypatch.setattr(magazine, "candidates", lambda *args: items)
     monkeypatch.setattr(magazine.video, "download_trailer", lambda *a, **kw: True)
     tried = []
@@ -65,7 +65,7 @@ def test_reject_retry_and_skip(monkeypatch, tmp_path, caplog, success):
 
     monkeypatch.setattr(magazine, "render", render)
     result = magazine.build(tmp_path, "story", {}, set(), None)
-    assert tried == ([1, 2] if success else [1, 2, 3])
+    assert tried == ([1, 2] if success else [1, 2, 3, 4, 5, 6])
     assert (result == items[2][0]) if success else result is None
     assert "repeated invitation" in caplog.text
 
@@ -75,13 +75,14 @@ def test_morning_uses_separate_story_and_skips_empty_build(tmp_path, monkeypatch
     monkeypatch.setattr(evening_delivery, "recommendation_history", AsyncMock(return_value=({}, None)))
     monkeypatch.setattr(evening_delivery, "recent_titles", AsyncMock(return_value=set()))
     monkeypatch.setattr(evening_delivery, "enabled", lambda: True)
-    slot = Mock(return_value=tmp_path/"morning")
+    slot = Mock(side_effect=lambda day, mode: tmp_path/mode)
     monkeypatch.setattr(magazine, "slot", slot)
     build = Mock(return_value=None)
     monkeypatch.setattr(magazine, "build", build)
     publisher = Mock(publish_post_by_id=AsyncMock())
     assert asyncio.run(evening_delivery.publish_evening_short(publisher, edition="morning")) is None
-    assert slot.call_args.args[1] == "morning"
+    assert slot.call_args_list[0].args[1] == "morning"
+    assert all(call.args[1] != "story" for call in slot.call_args_list)
     assert build.call_args.args[1] == "story"
     publisher.publish_post_by_id.assert_not_awaited()
     publisher.session_factory.assert_not_called()

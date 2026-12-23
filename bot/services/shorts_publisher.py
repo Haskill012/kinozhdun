@@ -996,7 +996,9 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
 
     @staticmethod
     async def send_max_video(session, headers, method, params, body):
-        for delay in (0, 3, 7, 15, 25):
+        # Reuse the same uploaded attachment only after explicit rejection.
+        # Never replay a request whose delivery is uncertain.
+        for delay in (0, 3, 7, 15, 25, 30, 45, 60):
             if delay:
                 await asyncio.sleep(delay)
             async with session.request(
@@ -1005,7 +1007,7 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
                 result = await response.json(content_type=None)
                 if response.ok and result.get("success") is not False:
                     return result
-                if result.get("code") != "attachment.not.ready":
+                if result.get("code") != "attachment.not.ready" and response.status != 429:
                     raise RuntimeError(f"MAX video request failed ({response.status}, {result.get('code')})")
         raise RuntimeError("MAX video processing not confirmed")
 
@@ -1087,12 +1089,22 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
         # 3. MAX Messenger
         max_mid = await self.publish_to_max_channel(post, video_path)
         results["max_mid"] = max_mid
+        failed = []
+        if self.settings.VK_ACCESS_TOKEN and self.settings.VK_GROUP_ID:
+            if not story_id:
+                failed.append("VK Истории")
+            if not wall_id:
+                failed.append("VK Стена")
+        if not max_mid and (getattr(self.settings, "MAX_CHANNEL_POSTING_ENABLED", False)
+                            or os.getenv("MAX_CHANNEL_POSTING_ENABLED", "").lower() == "true"):
+            failed.append("MAX")
 
         # 4. YouTube Shorts
         try:
             from bot.services.youtube_publisher import YouTubePublisher
             yt_pub = YouTubePublisher(self.settings)
             if yt_pub.is_configured():
+                results["youtube_video_id"] = None
                 yt_id = await yt_pub.publish_short(post, video_path)
                 results["youtube_video_id"] = yt_id
         except Exception as yt_err:
@@ -1103,6 +1115,7 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
             from bot.services.instagram_publisher import InstagramPublisher
             ig_pub = InstagramPublisher(self.settings)
             if ig_pub.is_configured():
+                results["instagram_media_id"] = None
                 ig_id = await ig_pub.publish_short(post, video_path)
                 results["instagram_media_id"] = ig_id
         except Exception as ig_err:
@@ -1113,9 +1126,18 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
             from bot.services.tiktok_publisher import TiktokPublisher
             tt_pub = TiktokPublisher(self.settings)
             if tt_pub.is_configured():
+                results["tiktok_publish_id"] = None
                 tt_id = await tt_pub.publish_short(post, video_path)
                 results["tiktok_publish_id"] = tt_id
         except Exception as tt_err:
             logger.warning("Не удалось отправить шортс в TikTok Inbox: %s", tt_err)
 
+        for key, name in (("youtube_video_id", "YouTube"), ("instagram_media_id", "Instagram"),
+                          ("tiktok_publish_id", "TikTok")):
+            if key in results and not results[key]:
+                failed.append(name)
+        if failed:
+            from .shorts_alerts import alert
+            await alert(self.bot, self.settings,
+                        f"Шортс №{post.id} «{post.title}». Нет подтверждения от площадок — {', '.join(failed)}.")
         return results

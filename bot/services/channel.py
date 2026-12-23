@@ -713,6 +713,9 @@ class ChannelPublisher:
                                 {channel: bool(receipt) for channel, receipt in delivery.items()})
                 except Exception as dist_err:
                     logger.warning("Ошибка дистрибуции шортса #%s: %s", post_id, dist_err)
+                    from .shorts_alerts import alert
+                    await alert(self.bot, self.settings,
+                                f"Шортс №{post_id}. Рассылка прервана ({type(dist_err).__name__}).")
 
             if (telegram_confirmed and getattr(self.settings, "DZEN_POSTING_ENABLED", False)
                     and self.settings.DZEN_SYNC_MODE == "telegram_sync"):
@@ -1277,10 +1280,10 @@ class ChannelPublisher:
                 # Предварительная сортировка кандидатов
                 candidates.sort(key=lambda x: x["priority"])
 
-                # Обогащаем трейлерами и проверяем аудиторию для топ-15 кандидатов
+                # Проверяем трейлеры и аудиторию до окончательного выбора премьеры.
                 if self.tmdb_client and candidates:
                     filtered_candidates = []
-                    for cand in candidates[:15]:
+                    for cand in candidates[:30]:
                         try:
                             m_type = cand["media_type"]
                             t_id = cand["tmdb_id"]
@@ -1419,7 +1422,7 @@ class ChannelPublisher:
                 if post.status == "generation_failed" and not force_item:
                     from .shorts_writer import enabled
                     if enabled():
-                        for alternative in candidates[candidates.index(chosen)+1:][:2]:
+                        for alternative in candidates[candidates.index(chosen)+1:][:5]:
                             other = await self.create_daily_premiere_short(target_date, force, alternative)
                             if other and other.status != "generation_failed":
                                 return other

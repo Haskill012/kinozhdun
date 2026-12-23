@@ -98,6 +98,20 @@ def test_editor_and_history():
                             "Как исправить прошлое, не сломав настоящее?"])
 
 
+def test_editor_exhausted_invites_still_require_original_opening_and_audit(monkeypatch):
+    history = [["Другой сюжет", line] for line in m.INVITES]
+    fresh = "Ищешь кино на вечер? Подпишись на КиноЖдун ради премьер и рекомендаций."
+    replies = iter([dict(ideas=[dict(hook="Заход", scores=[9]*5)]),
+                    dict(invites=[m.INVITES[0], fresh]), dict(beats=example()),
+                    dict(beats=example(), verified=True), dict(errors=[])])
+    ask = Mock(side_effect=lambda *args: (next(replies), {}))
+    monkeypatch.setattr(m, "ask", ask)
+    result, _ = m.editorial(dict(title="Тёмный рыцарь", overview="Готэм", edition="story",
+                                 recent_scripts=history))
+    assert result[-1]["speech"] == fresh
+    assert ask.call_args.args[1]["lines"][-1] == fresh
+
+
 def test_editor_rechecks_repeated_invite(monkeypatch):
     beats = example()
     old = "Подпишись на КиноЖдун, чтобы узнавать о новинках и получать рекомендации."

@@ -237,6 +237,69 @@ def _prepare_reel_video(source: Path, target: Path, *, canonical_video: bool = F
         raise RuntimeError(f"Instagram MP4 normalization failed: {result.stderr.strip()[-300:]}")
 
 
+class _RetryUpload(RuntimeError):
+    pass
+
+
+async def _stage_reel(session, base, create_url, payload, video_path):
+    # Only unpublished containers are replaceable. Never replay media_publish.
+    for delay in (0, 15, 45):
+        if delay:
+            await asyncio.sleep(delay)
+        try:
+            return await _upload_reel(session, base, create_url, payload, video_path)
+        except (_RetryUpload, aiohttp.ClientConnectionError, aiohttp.ClientPayloadError, TimeoutError) as exc:
+            if delay == 45:
+                raise
+            logger.warning("Повтор подготовки Instagram Reels (%s)", type(exc).__name__)
+
+
+async def _upload_reel(session, base, create_url, payload, video_path):
+    token = payload["access_token"]
+    async with session.post(create_url, data=payload, timeout=aiohttp.ClientTimeout(total=40)) as resp:
+        if resp.status >= 500 or resp.status == 429:
+            raise _RetryUpload(f"Instagram create failed ({resp.status})")
+        c_data = await resp.json(content_type=None)
+        if resp.status not in (200, 201) or not c_data.get("id"):
+            raise RuntimeError(f"Instagram container create failed ({resp.status})")
+        creation_id = str(c_data["id"])
+
+    if payload.get("upload_type") == "resumable":
+        version = base.rsplit("/", 1)[-1]
+        uri = c_data.get("uri") or f"https://rupload.facebook.com/ig-api-upload/{version}/{creation_id}"
+        raw = await asyncio.to_thread(video_path.read_bytes)
+        headers = {"Authorization": f"OAuth {token}", "offset": "0", "file_size": str(len(raw)),
+                   "Content-Type": "application/octet-stream"}
+        async with session.post(uri, data=raw, headers=headers, timeout=aiohttp.ClientTimeout(total=240)) as resp:
+            if resp.status not in (200, 201):
+                transient = (resp.status >= 500 or resp.status == 429 or
+                             (resp.status == 400 and "ProcessingFailedError" in await resp.text()))
+                error = _RetryUpload if transient else RuntimeError
+                raise error(f"Instagram rupload failed ({resp.status})")
+
+    # 2. Ожидание обработки видео на стороне Meta
+    status_url = f"{base}/{creation_id}"
+    finished = False
+    for _ in range(36):  # до 3 минут (36 * 5 сек)
+        await asyncio.sleep(5)
+        async with session.get(
+            status_url,
+            params={"fields": "status_code,status", "access_token": token},
+            timeout=aiohttp.ClientTimeout(total=20),
+        ) as st_resp:
+            st_data = await st_resp.json(content_type=None)
+            code = str(st_data.get("status_code") or "").upper()
+            if code == "FINISHED":
+                finished = True
+                break
+            if code in ("ERROR", "EXPIRED"):
+                raise _RetryUpload(f"Instagram processing failed ({code})")
+
+    if not finished:
+        raise _RetryUpload("Instagram processing timed out")
+    return creation_id
+
+
 class InstagramPublisher:
     """Публикатор Instagram Reels через Meta/Instagram Graph API."""
 
@@ -318,82 +381,20 @@ class InstagramPublisher:
                 token = await self._maybe_refresh_token(session, token)
                 create_url = f"{base}/{self.ig_user_id}/media"
 
+                payload = {"media_type": "REELS", "caption": caption,
+                           "share_to_feed": "true", "access_token": token}
                 if use_resumable:
-                    # 1a. Прямая бинарная загрузка через rupload.facebook.com
-                    payload = {
-                        "media_type": "REELS",
-                        "upload_type": "resumable",
-                        "caption": caption,
-                        "share_to_feed": "true",
-                        "access_token": token,
-                    }
-                    async with session.post(create_url, data=payload, timeout=aiohttp.ClientTimeout(total=40)) as resp:
-                        c_data = await resp.json(content_type=None)
-                        if resp.status not in (200, 201) or not c_data.get("id"):
-                            raise RuntimeError(f"Instagram container create failed ({resp.status}): {c_data}")
-                        creation_id = str(c_data["id"])
-                        upload_uri = str(c_data.get("uri") or f"https://rupload.facebook.com/ig-api-upload/{self.api_version}/{creation_id}")
-
-                    raw_bytes = video_path.read_bytes()
-                    async with session.post(
-                        upload_uri,
-                        data=raw_bytes,
-                        headers={
-                            "Authorization": f"OAuth {token}",
-                            "offset": "0",
-                            "file_size": str(len(raw_bytes)),
-                            "Content-Type": "application/octet-stream",
-                        },
-                        timeout=aiohttp.ClientTimeout(total=240),
-                    ) as up_resp:
-                        up_text = await up_resp.text()
-                        if up_resp.status not in (200, 201):
-                            raise RuntimeError(f"Instagram rupload failed ({up_resp.status}): {up_text}")
+                    payload["upload_type"] = "resumable"
                 else:
-                    # 1b. Режим Instagram Login с временной URL-раздачей на сайте
                     reels_dir = _data_dir() / "reels_tmp"
                     reels_dir.mkdir(parents=True, exist_ok=True)
                     _cleanup_old_reels(reels_dir)
-
                     tmp_name = f"{secrets.token_hex(12)}_{post_id or int(time.time())}.mp4"
                     tmp_path = reels_dir / tmp_name
                     shutil.copy2(video_path, tmp_path)
-
                     site_url = (getattr(self.settings, "SITE_BASE_URL", None) or "https://kinojdun.ru").rstrip("/")
-                    video_url = f"{site_url}/media/reels/{tmp_name}"
-                    payload = {
-                        "media_type": "REELS",
-                        "video_url": video_url,
-                        "caption": caption,
-                        "share_to_feed": "true",
-                        "access_token": token,
-                    }
-                    async with session.post(create_url, data=payload, timeout=aiohttp.ClientTimeout(total=40)) as resp:
-                        c_data = await resp.json(content_type=None)
-                        if resp.status not in (200, 201) or not c_data.get("id"):
-                            raise RuntimeError(f"Instagram container create failed ({resp.status}): {c_data}")
-                        creation_id = str(c_data["id"])
-
-                # 2. Ожидание обработки видео на стороне Meta
-                status_url = f"{base}/{creation_id}"
-                finished = False
-                for _ in range(36):  # до 3 минут (36 * 5 сек)
-                    await asyncio.sleep(5)
-                    async with session.get(
-                        status_url,
-                        params={"fields": "status_code,status", "access_token": token},
-                        timeout=aiohttp.ClientTimeout(total=20),
-                    ) as st_resp:
-                        st_data = await st_resp.json(content_type=None)
-                        code = str(st_data.get("status_code") or "").upper()
-                        if code == "FINISHED":
-                            finished = True
-                            break
-                        if code in ("ERROR", "EXPIRED"):
-                            raise RuntimeError(f"Instagram container processing failed: {st_data}")
-
-                if not finished:
-                    raise RuntimeError(f"Instagram container processing timed out (creation_id={creation_id})")
+                    payload["video_url"] = f"{site_url}/media/reels/{tmp_name}"
+                creation_id = await _stage_reel(session, base, create_url, payload, video_path)
 
                 # 3. Публикация контейнера
                 pub_url = f"{base}/{self.ig_user_id}/media_publish"

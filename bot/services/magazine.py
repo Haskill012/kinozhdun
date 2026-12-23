@@ -74,7 +74,7 @@ def candidates(mode, seen, recent, today):
               "with_status": "0", "without_genres": "10762,10767,10764,10763,10766"}
              if mode == "news" else {"primary_release_date.lte": str(today),
                                      "with_genres": "53|9648|12|878|27|80"})
-    for page in (1, 2, 3):
+    for page in range(1, 7):
         listing = video.tmdb("discover/"+kind, language="ru-RU", page=page, include_adult="false",
                              sort_by="popularity.desc", **{"vote_count.gte": 120}, **query)
         pool = []
@@ -85,7 +85,7 @@ def candidates(mode, seen, recent, today):
                 continue
             score = (row.get("vote_average") or 0) + min(len(row["overview"]), 480)/110
             pool.append((score, row))
-        for _, row in sorted(pool, key=lambda x: -x[0], reverse=True):
+        for _, row in sorted(pool, key=lambda x: x[0], reverse=True):
             try:
                 info = video.tmdb(f"{kind}/{row['id']}", language="ru-RU", append_to_response="credits,translations")
                 event = upcoming(info, today) if mode == "news" else None
@@ -179,6 +179,12 @@ def ending_issues(lines):
     return issues
 
 
+def invite_options(history):
+    used = {tuple(writer.tokens(old[-1])[:3]) for old in history if old}
+    options = [line for line in INVITES if tuple(writer.tokens(line)[:3]) not in used]
+    return options, [" ".join(key) for key in sorted(used)]
+
+
 def editorial(facts):
     edition = facts["edition"]
     direction = {
@@ -188,8 +194,8 @@ def editorial(facts):
     }[edition]
     calls = []
     data = dict(facts, direction=direction)
-    used = {tuple(writer.tokens(old[-1])[:3]) for old in facts["recent_scripts"] if old}
-    data["invite"] = next((s for s in INVITES if tuple(writer.tokens(s)[:3]) not in used), "")
+    options, data["used_openings"] = invite_options(facts["recent_scripts"])
+    data["invite"] = next(iter(options), "")
     for _ in range(2):
         ideas, usage = ask("""Дай 20 разных первых фраз, каждая о конкретном событии из описания.
         Оцени по шкале 0–10: желание узнать продолжение, необычность, ясность, связь с сюжетом,
@@ -201,6 +207,16 @@ def editorial(facts):
             break
     if not data["finalists"]:
         raise ValueError("Нет подходящего начала")
+    if not data["invite"]:
+        variants, usage = ask("""Предложи восемь разных естественных финалов по 10–14 слов.
+        В каждом один призыв подписаться на КиноЖдун ради премьер и рекомендаций на вечер.
+        Не начинай с сочетаний из used_openings. JSON {"invites":["текст"]}.""",
+                              {"used_openings": data["used_openings"]})
+        calls.append(usage)
+        options = [line.strip() for line in variants.get("invites", []) if isinstance(line, str)
+                   and 10 <= len(line.split()) <= 14 and "кинождун" in line.casefold()
+                   and " ".join(writer.tokens(line)[:3]) not in data["used_openings"]]
+        data["invite"] = next(iter(options), "")
     task = """Выбери самый цепкий достоверный заход из finalists и сразу расскажи историю.
     Пиши по-русски для устной речи, 85–92 слова ВСЕГО, с учётом date_line и подписки.
     Рассчитай объём: примерно 60 слов на хук и пересказ, 12–16 на титры и 10–12 на подписку.
@@ -257,6 +273,13 @@ def editorial(facts):
             return beats, calls
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             data["errors"] = str(error)
+            if "повтор" in str(error) or "подпис" in str(error) or "финал" in str(error):
+                if options:
+                    options.pop(0)
+                data["invite"] = next(iter(options), "")
+                data["errors"] += " Перепиши отмеченную фразу. Начни финал иначе, исключи used_openings."
+            if "опасность" in str(error):
+                data["errors"] += " Удали фразу про ставки или порядок. Назови действие героя из overview."
             if "Сейчас " in data["errors"]:
                 count = sum(len(beat["speech"].split()) for beat in beats)
                 if count < 80:
@@ -319,7 +342,7 @@ def build(work, mode, seen, recent, today):
     from itertools import islice
     tried = set()
     attempts = 0
-    for item, url in islice(candidates(mode, seen, recent, today), 18):
+    for item, url in islice(candidates(mode, seen, recent, today), 42):
         if item["id"] in tried:
             continue
         trailer = work/(url[-11:] + ".mp4")
@@ -336,7 +359,9 @@ def build(work, mode, seen, recent, today):
             if not isinstance(exc, director.ShortTrailer):
                 tried.add(item["id"])
                 attempts += 1
-            if attempts >= 3:
+            if "Monthly script limit reached" in str(exc):
+                break
+            if attempts >= 6:
                 break
         finally:
             trailer.unlink(missing_ok=True)
@@ -381,6 +406,47 @@ def slot(day, mode):
     return Path("/app/output/.magazine") / f"{day:%Y%m%d}-{mode}{version}"
 
 
+def verified_slot(folder, mode, seen, recent, today):
+    from .evening_delivery import franchise
+    manifest = folder / "magazine.json"
+    if not manifest.is_file():
+        return None
+    try:
+        data = json.loads(manifest.read_text(encoding="utf8"))
+        item = data["item"]
+        if (data["card"]["edition"] == mode and item["id"] not in seen[item["media_type"]]
+                and franchise(item["title"]) not in recent and still_valid(data, today)
+                and ready(folder, data)):
+            return data
+    except (ValueError, TypeError, OSError, KeyError, RuntimeError, AttributeError) as exc:
+        LOG.warning("Invalid prepared slot %s (%s)", folder.name, type(exc).__name__)
+    return None
+
+
+def reserve(today, seen, recent):
+    # One shared evergreen backup. A registered post is in seen even if delivery
+    # was uncertain. Never use the evening slot itself as a morning backup.
+    for day in (today - timedelta(days=1), today):
+        pattern = slot(day, "reserve-*")
+        for folder in sorted(pattern.parent.glob(pattern.name)):
+            data = verified_slot(folder, "story", seen, recent, today)
+            if data:
+                return folder, data
+    return None
+
+
+def stage(today, mode, seen, recent):
+    from .evening_delivery import franchise
+    backup = reserve(today, seen, recent)
+    if mode.startswith("reserve-"):
+        if not backup:
+            prepare(slot(today, mode), "story", seen, recent, today)
+        return
+    if backup:
+        recent = recent | {franchise(backup[1]["item"]["title"])}
+    prepare(slot(today, mode), mode, seen, recent, today)
+
+
 async def prepare_job(session_factory, settings, mode):
     import asyncio
     from types import SimpleNamespace
@@ -392,4 +458,4 @@ async def prepare_job(session_factory, settings, mode):
     publisher = SimpleNamespace(session_factory=session_factory)
     seen, _ = await recommendation_history(publisher)
     recent = await recent_titles(publisher)
-    await asyncio.to_thread(prepare, slot(today, mode), mode, seen, recent, today)
+    await asyncio.to_thread(stage, today, mode, seen, recent)
