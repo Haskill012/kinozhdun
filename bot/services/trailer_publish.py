@@ -438,21 +438,33 @@ def telegram_video_path(video_path: Path) -> Path:
     """Путь к видео, которое Bot API сможет принять (≤49 МБ).
 
     Если ролик больше лимита, дожимает его в соседний `-telegram.mp4`
-    (тот же файл потом используется и для публикации в канал).
+    (тот же файл потом используется и для публикации в канал). Если после
+    первого сжатия размер всё ещё выше лимита — пробуем более сильные степени.
     """
-    max_bytes = 49 * 1024 * 1024
+    max_bytes = 47 * 1024 * 1024
     if video_path.stat().st_size <= max_bytes:
         return video_path
     small = video_path.with_name(video_path.stem + "-telegram.mp4")
-    if not small.is_file() or small.stat().st_size > max_bytes:
-        from bot.services.trailer_subtitles import encoder
+    if small.is_file() and small.stat().st_size <= max_bytes:
+        return small
+    from bot.services.trailer_subtitles import encoder
 
-        subprocess.run(
-            [encoder(), "-nostdin", "-loglevel", "error", "-y", "-i", str(video_path),
-             "-c:v", "libx264", "-preset", "fast", "-crf", "23", "-pix_fmt", "yuv420p",
-             "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(small)],
-            check=True, timeout=900)
-    return small
+    attempts = (("23", None), ("28", None), ("32", None),
+                ("30", "scale=-2:720"), ("32", "scale=-2:540"))
+    if small.is_file():  # уже пробовали crf 23 — он не уложился в лимит
+        attempts = attempts[1:]
+    for crf, video_filter in attempts:
+        args = [encoder(), "-nostdin", "-loglevel", "error", "-y", "-i", str(video_path),
+                "-c:v", "libx264", "-preset", "fast", "-crf", crf]
+        if video_filter:
+            args += ["-vf", video_filter]
+        args += ["-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+                 "-movflags", "+faststart", str(small)]
+        subprocess.run(args, check=True, timeout=900)
+        if small.is_file() and small.stat().st_size <= max_bytes:
+            return small
+    raise RuntimeError(
+        f"Не удалось ужать видео {video_path.name} до лимита Bot API ({max_bytes} байт)")
 
 
 async def publish_trailer_post(post_id: int, session_factory, settings, bot: Bot) -> bool:

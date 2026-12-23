@@ -303,16 +303,25 @@ class ChannelPublisher:
                             f"🎬 <b>{linked_title(post.title, post)}</b>\n"
                             "▶️ Готовый ролик — во вложении."
                         )
-                    await self.bot.send_video(
-                        chat_id=admin_id,
-                        video=FSInputFile(str(send_path)),
-                        caption=caption,
-                        parse_mode=ParseMode.HTML,
-                        supports_streaming=True,
-                        reply_markup=kb,
-                        request_timeout=900,
-                    )
-                    delivered = True
+                    for attempt in range(3):
+                        try:
+                            await self.bot.send_video(
+                                chat_id=admin_id,
+                                video=FSInputFile(str(send_path)),
+                                caption=caption,
+                                parse_mode=ParseMode.HTML,
+                                supports_streaming=True,
+                                reply_markup=kb,
+                                request_timeout=900,
+                            )
+                            delivered = True
+                            break
+                        except Exception as error:
+                            # «Too Large» ретраить бессмысленно, а сетевой сбой — стоит.
+                            if attempt == 2 or "too large" in str(error).lower():
+                                raise
+                            logger.warning(f"Повтор отправки видео-превью {admin_id}: {error}")
+                            await asyncio.sleep(2 * (attempt + 1))
                     if caption != msg_text:
                         await self.bot.send_message(chat_id=admin_id, text=msg_text,
                                                     parse_mode=ParseMode.HTML, reply_markup=kb)
