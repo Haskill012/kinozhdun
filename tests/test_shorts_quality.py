@@ -70,19 +70,19 @@ def test_reject_retry_and_skip(monkeypatch, tmp_path, caplog, success):
     assert "repeated invitation" in caplog.text
 
 
-def test_morning_uses_separate_story_and_skips_empty_build(tmp_path, monkeypatch):
+def test_morning_uses_only_fresh_and_skips_empty_build(tmp_path, monkeypatch):
     monkeypatch.setattr(evening_delivery, "ShortsPublisher", Mock(return_value=Mock(output_root=tmp_path/"shorts")))
     monkeypatch.setattr(evening_delivery, "recommendation_history", AsyncMock(return_value=({}, None)))
     monkeypatch.setattr(evening_delivery, "recent_titles", AsyncMock(return_value=set()))
     monkeypatch.setattr(evening_delivery, "enabled", lambda: True)
-    slot = Mock(side_effect=lambda day, mode: tmp_path/mode)
-    monkeypatch.setattr(magazine, "slot", slot)
+    from bot.services import shorts_stock
+    take = Mock(return_value=None)
+    monkeypatch.setattr(shorts_stock, "take", take)
     build = Mock(return_value=None)
     monkeypatch.setattr(magazine, "build", build)
     publisher = Mock(publish_post_by_id=AsyncMock())
     assert asyncio.run(evening_delivery.publish_evening_short(publisher, edition="morning")) is None
-    assert slot.call_args_list[0].args[1] == "morning"
-    assert all(call.args[1] != "story" for call in slot.call_args_list)
-    assert build.call_args.args[1] == "story"
+    assert take.call_args.args[0] == "fresh"
+    assert build.call_args.args[1] == "fresh"
     publisher.publish_post_by_id.assert_not_awaited()
     publisher.session_factory.assert_not_called()

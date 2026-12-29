@@ -620,7 +620,11 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
             logger.info("Найден готовый шортс в кэше: %s", target_path)
             return target_path
 
-        from bot.services.premiere_trailer import HD_TRAILER_FORMAT
+        from .magazine import blocked
+        from .shorts_writer import budget
+        used, cap, *_ = budget()
+        if used >= cap or post.title in blocked()[1]:
+            return None
 
         # Если шортса нет в кэше, скачиваем официальный видео-трейлер
         work_dir = self.output_root / f"gen_{post.id}"
@@ -655,7 +659,7 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
             for target in trailer_targets:
                 logger.info("Скачивание трейлера для поста #%s: %s", post.id, target)
                 ydl_opts = {
-                    "format": HD_TRAILER_FORMAT,
+                    "format": "bv[height>=1080][height<=2160][vcodec!^=av01]",
                     "ffmpeg_location": FFMPEG_EXE,
                     "noprogress": True,
                     "outtmpl": str(trailer_raw),

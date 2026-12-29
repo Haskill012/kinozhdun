@@ -108,28 +108,28 @@ async def publish_evening_short(publisher, prepared=None, *, reserved=None, manu
             from . import magazine
             from datetime import datetime
             today = datetime.now(magazine.MSK).date()
-            # Morning must never consume the prepared 19:00 film.
-            folder = magazine.slot(today, edition)
-            if edition == "morning":
-                edition = "story"
-            data = await asyncio.to_thread(magazine.verified_slot, folder, edition, seen, recent, today)
-            if not data:
-                backup = await asyncio.to_thread(magazine.reserve, today, seen, recent)
-                if backup:
-                    folder, data = backup
-                    logger.info("Используем проверенный резерв %s", folder.name)
-            result = None
-            if data:
-                reserved = folder
-                result = data["item"], data["card"], None, folder/"video.mp4"
-            if not result:
-                data = await asyncio.to_thread(magazine.build, work, edition, seen, recent, today)
-                if not data and edition == "news":
-                    data = await asyncio.to_thread(magazine.build, work, "story", seen, recent, today)
+            from .shorts_stock import take
+            mode = "fresh" if edition == "morning" else edition
+            stock = await asyncio.to_thread(take, mode, seen, recent, today)
+            if not stock and mode == "news":
+                stock = await asyncio.to_thread(take, "fresh", seen, recent, today)
+            if stock:
+                reserved, data = stock
+                logger.info("Используем проверенный запас %s", reserved.name)
+            else:
+                if not enabled():
+                    return None
+                data = await asyncio.to_thread(magazine.build, work, mode, seen, recent, today)
+                if not data and mode == "news":
+                    data = await asyncio.to_thread(magazine.build, work, "fresh", seen, recent, today)
+                if not data and mode == "story":
+                    stock = await asyncio.to_thread(take, "fresh", seen, recent, today)
+                    if stock:
+                        reserved, data = stock
                 if not data or not await asyncio.to_thread(magazine.still_valid, data, today):
                     return None
-                reserved = work
-                result = data["item"], data["card"], None, work/"video.mp4"
+                reserved = reserved or work
+            result = data["item"], data["card"], None, reserved/"video.mp4"
         elif reserved:
             data = json.loads((reserved / ("ready.json" if manual else "approved.json")).read_text())
             if data["type"] != "evening":
@@ -162,6 +162,8 @@ async def publish_evening_short(publisher, prepared=None, *, reserved=None, manu
             overview = overview[:437].rsplit(" ", 1)[0] + "…"
         rubric = "Сериал на вечер" if kind == "tv" else "Кино на вечер"
         hashtag = "#СериалНаВечер" if kind == "tv" else "#КиноНаВечер"
+        if edition in ("news", "morning") and card.get("edition") == "story":
+            rubric, hashtag = "Уже вышло", "#Новинки"
         if card.get("edition") == "news":
             rubric, hashtag = "Продолжение", "#Продолжение"
         post_text = (f"🍿 <b>{rubric}: {escape(title)}</b>\n"
@@ -203,7 +205,12 @@ async def publish_evening_short(publisher, prepared=None, *, reserved=None, manu
             return None
         os.replace(staged, short_root / f"{kind}_{tmdb_id}_0_evening_{post.id}.mp4")
         async with publisher.session_factory() as session:
-            return await Repository(session).get_channel_post(post.id)
+            result = await Repository(session).get_channel_post(post.id)
+        if (edition in ("news", "morning") and card.get("edition") == "story"
+                and result and result.status == "published"):
+            from .shorts_alerts import alert
+            await alert(publisher.bot, settings, f"Опубликована свежая замена «{title}» вместо основной рубрики.")
+        return result
 
 
 async def publish_one(args):

@@ -474,6 +474,11 @@ def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
         visible = [w for w in words if cue is None or w[0] < cue]
         shorts_titles.header(work/"header.png", title, year, genre, rating)
         subtitles = shorts_titles.animation(visible, duration)
+        # Official video-only streams need a silent track for the existing mixer.
+        probe = subprocess.run([encoder(), "-hide_banner", "-nostdin", "-i", str(source)],
+                               capture_output=True, timeout=15)
+        has_audio = b"Audio:" in probe.stderr
+        silence = [] if has_audio else ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
         playlist = []
         for i, ((start, length), center) in enumerate(zip(parts, centers, strict=True)):
             name = f"{i}.mov"
@@ -484,8 +489,8 @@ def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
             if section:
                 gamma = 1.42 if i == 0 and section in ("ДЕТАЛИ", "СЮЖЕТ") else 1.13
                 crop += f",eq=gamma={gamma}:saturation=1.08"
-            ff("-ss", start, "-threads", 2, "-i", source, "-t", length, "-vf", crop,
-               "-map", "0:v:0", "-map", "0:a:0",
+            ff("-ss", start, "-threads", 2, "-i", source, *silence, "-t", length, "-vf", crop,
+               "-map", "0:v:0", "-map", "0:a:0" if has_audio else "1:a:0",
                "-af", f"afade=d=0.05,afade=t=out:st={max(0, length-.10)}:d=0.09",
                "-c:a", "pcm_s16le", "-ar", 48000, "-ac", 2,
                "-c:v", "libx264", "-crf", 15, "-preset", "veryfast", "-threads", 2,

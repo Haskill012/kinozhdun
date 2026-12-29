@@ -1092,7 +1092,7 @@ class ChannelPublisher:
                     )
                     return None
 
-            # 2. Сбор кандидатов (СТРОГО актуальные премьеры: сегодня или в ближайшие 45 дней)
+            # 2. Сбор кандидатов (СТРОГО актуальные премьеры: сегодня или в ближайшие 90 дней)
             candidates = []
             seen_keys = set()
             published_media_ids = await repo.get_published_media_ids()
@@ -1100,7 +1100,7 @@ class ChannelPublisher:
             if force_item:
                 candidates.append(force_item)
             else:
-                end_search = target_date + datetime.timedelta(days=45)
+                end_search = target_date + datetime.timedelta(days=90)
 
                 # Источник 1: Локальная база отслеживаемых релизов КиноЖдуна
                 try:
@@ -1117,10 +1117,10 @@ class ChannelPublisher:
                             continue
                         delta = (r_date - target_date).days
                         # СТРОГО отсекаем любые прошедшие даты (delta < 0)!
-                        if delta < 0 or delta > 45:
+                        if delta < 0 or delta > 90:
                             continue
 
-                        window_prio = 0 if delta <= 7 else 1 if delta <= 21 else 2
+                        window_prio = 0 if delta <= 7 else 1 if delta <= 30 else 2
                         prio = (window_prio, 1, delta, -50.0)
                         candidates.append({
                             "priority": prio,
@@ -1160,14 +1160,14 @@ class ChannelPublisher:
                                 continue
                             delta = (r_date - target_date).days
                             # СТРОГО ИСКЛЮЧАЕМ прошедшие премьеры (delta < 0)! Никаких релизов за прошлые месяцы!
-                            if delta < 0 or delta > 45:
+                            if delta < 0 or delta > 90:
                                 continue
 
                             pop = float(raw.get("popularity") or 0)
                             trailer = raw.get("trailer")
                             tr_url = f"https://www.youtube.com/watch?v={trailer}" if trailer else None
                             has_tr = 0 if trailer else 1
-                            window_prio = 0 if delta <= 7 else 1 if delta <= 21 else 2
+                            window_prio = 0 if delta <= 7 else 1 if delta <= 30 else 2
                             prio = (window_prio, has_tr, delta, -pop)
 
                             candidates.append({
@@ -1204,7 +1204,7 @@ class ChannelPublisher:
                             if not r_date:
                                 continue
                             delta = (r_date - target_date).days
-                            if delta < 0 or delta > 45:
+                            if delta < 0 or delta > 90:
                                 continue
 
                             pop = float(m.get("popularity") or 0)
@@ -1213,7 +1213,7 @@ class ChannelPublisher:
                                 continue
                             if m.get("original_language") not in ("ru", "en") and not re.search(r"[А-Яа-яЁё]", m_title):
                                 continue
-                            window_prio = 0 if delta <= 7 else 1 if delta <= 21 else 2
+                            window_prio = 0 if delta <= 7 else 1 if delta <= 30 else 2
                             prio = (window_prio, 1, delta, -pop)
 
                             candidates.append({
@@ -1248,7 +1248,7 @@ class ChannelPublisher:
                             if not r_date:
                                 continue
                             delta = (r_date - target_date).days
-                            if delta < 0 or delta > 45:
+                            if delta < 0 or delta > 90:
                                 continue
 
                             pop = float(tv.get("popularity") or 0)
@@ -1257,7 +1257,7 @@ class ChannelPublisher:
                                 continue
                             if tv.get("original_language") not in ("ru", "en") and not re.search(r"[А-Яа-яЁё]", tv_title):
                                 continue
-                            window_prio = 0 if delta <= 7 else 1 if delta <= 21 else 2
+                            window_prio = 0 if delta <= 7 else 1 if delta <= 30 else 2
                             prio = (window_prio, 1, delta, -pop)
 
                             candidates.append({
@@ -1315,7 +1315,7 @@ class ChannelPublisher:
 
                                 # Обновляем priority с учетом наличия трейлера
                                 delta = (cand["release_date"] - target_date).days
-                                window_prio = 0 if delta <= 7 else 1 if delta <= 21 else 2
+                                window_prio = 0 if delta <= 7 else 1 if delta <= 30 else 2
                                 has_tr = 0 if cand.get("trailer_url") else 1
                                 cand["priority"] = (window_prio, has_tr, delta, -cand.get("popularity", 0.0))
                             if is_readable_title(cand.get("title")):

@@ -59,6 +59,7 @@ services:
       VK_ACCESS_TOKEN: ${VK_BOT_TOKEN:?VK bot token required}
       SHORTS_YOUTUBE_SOURCE: 100.109.169.46
       SHORTS_DIRECTOR_ENABLED: "1"
+      SHORTS_MONTHLY_ATTEMPTS: "350"
       SHORTS_HOST: vasily
       YANDEX_SPEECHKIT_VOICE: vasily
       YANDEX_SPEECHKIT_MODEL: livetts

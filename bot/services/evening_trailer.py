@@ -439,7 +439,7 @@ def trailer_urls(media_type, item, today):
             if len(aired) > 1:
                 paths.append(f"{path}/season/{aired[0]['season_number']}/videos")
         # A series-wide video feed can advertise a season that has yet to air.
-        if len(aired) == len(seasons):
+        if len(aired) == len(seasons) or item.get("premiere"):
             paths.append(f"{path}/videos")
     else:
         paths.append(f"{path}/videos")
@@ -447,10 +447,10 @@ def trailer_urls(media_type, item, today):
     for endpoint in paths:
         videos = tmdb(endpoint, language="ru-RU", include_video_language="ru,en")
         official = [video for video in videos.get("results", []) if video.get("official")
-                    and video.get("site") == "YouTube" and video.get("type") == "Trailer"
+                    and video.get("site") == "YouTube" and video.get("type") in ("Trailer", "Teaser")
                     and (video.get("published_at") or "")[:10] <= today
                     and re.fullmatch(r"[A-Za-z0-9_-]{11}", video.get("key") or "")]
-        for video in sorted(official, key=lambda candidate: candidate.get("iso_639_1") != "ru"):
+        for video in sorted(official, key=lambda candidate: (candidate.get("type") != "Trailer", candidate.get("iso_639_1") != "ru")):
             if video["key"] not in seen:
                 seen.add(video["key"])
                 yield f"https://www.youtube.com/watch?v={video['key']}"

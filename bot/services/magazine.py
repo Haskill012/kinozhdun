@@ -1,5 +1,8 @@
 """Automatic story and continuation editions. No publishing from this module."""
 import json
+import sqlite3
+import time
+from itertools import islice, zip_longest
 import logging
 import re
 from datetime import date, datetime, timedelta
@@ -15,7 +18,7 @@ from .shorts_credits import details, rating_for, story_facts
 
 LOG = logging.getLogger(__name__)
 MSK = ZoneInfo("Europe/Moscow")
-SECTIONS = {"news": "ПРОДОЛЖЕНИЕ", "story": "СЮЖЕТ"}
+SECTIONS = {"premiere": "ПРЕМЬЕРА", "news": "ПРОДОЛЖЕНИЕ", "story": "СЮЖЕТ"}
 SCHEDULE = {(12, 30): "news", (19, 0): "story"}
 GUIDE = "Введи название в КиноЖдуне и нажми «Следить за продолжением». Бот сообщит, когда выйдет новая серия."
 WEIGHTS = [35, 25, 20, 10, 10]
@@ -36,7 +39,7 @@ def ask(task, data, key=None):
                   {"Authorization": "Bearer " + key, "Content-Type": "application/json"})
     with writer.build_opener(writer.NoRedirect).open(req, timeout=90) as response:
         result = json.load(response)
-    return json.loads(result["choices"][0]["message"]["content"]), result["usage"]
+    return writer.parse_reply(result["choices"][0]["message"]["content"]), result["usage"]
 
 
 def shortlist(ideas):
@@ -67,42 +70,132 @@ def upcoming(item, today):
     return {"day": day.isoformat(), "season": season, "episode": number}
 
 
+def sequel(item, today):
+    collection = (item.get("belongs_to_collection") or {}).get("id")
+    release = date.fromisoformat(item.get("release_date") or "")
+    if not collection or not today < release <= today+timedelta(days=90):
+        return None
+    parts = video.tmdb(f"collection/{collection}", language="ru-RU").get("parts", [])
+    if any(part.get("id") != item["id"] and "1900" < (part.get("release_date") or "") <= str(today)
+           for part in parts):
+        return {"day": str(release), "collection": collection}
+
+
+def blocked():
+    if not writer.ledger().exists():
+        return set(), set()
+    with sqlite3.connect(writer.ledger()) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS rejects (key TEXT PRIMARY KEY, until INTEGER)")
+        db.execute("DELETE FROM rejects WHERE until <= ?", (int(time.time()),))
+        keys = {row[0] for row in db.execute("SELECT key FROM rejects")}
+        titles = {row[0] for row in db.execute(
+            "SELECT title FROM scripts WHERE usage IS NULL AND ts>=? GROUP BY title HAVING count(*)>=2",
+            (int(time.time())-604800,))}
+        return keys, titles
+
+
+def reject(key, hours):
+    if writer.ledger().exists():
+        with sqlite3.connect(writer.ledger()) as db:
+            db.execute("INSERT OR REPLACE INTO rejects VALUES(?,?)", (key, int(time.time())+hours*3600))
+
+
+def score(row, days, followers, trailer, diverse):
+    return (max(0, 30 - abs(days)/3) + min(20, (row.get("popularity") or 0)/5)
+            + trailer + min(15, followers*3) + min(10, len(row.get("overview") or "")/45)
+            + (5 if diverse else 0))
+
+
+def sources(mode, today):
+    def window(kind, start, end, field):
+        return kind, {field+".gte": str(today+timedelta(days=start)),
+                      field+".lte": str(today+timedelta(days=end))}
+    if mode == "news":
+        yield "tv", {"air_date.gte": str(today+timedelta(days=1)),
+                     "air_date.lte": str(today+timedelta(days=60)), "with_status": "0",
+                     "without_genres": "10762,10767,10764,10763,10766"}
+        yield window("movie", 1, 90, "primary_release_date")
+    elif mode == "premiere":
+        yield window("movie", 0, 90, "primary_release_date")
+        yield window("tv", 0, 90, "first_air_date")
+    elif mode == "fresh":
+        yield window("movie", -14, 0, "primary_release_date")
+        yield window("tv", -14, 0, "first_air_date")
+    else:
+        # Ten evening releases: four new, three within a year, two within three years, one classic.
+        band = (0, 1, 0, 2, 1, 0, 3, 1, 2, 0)[today.toordinal() % 10]
+        for n in dict.fromkeys((band, 0, 1)):
+            start, end = [(-90, 0), (-365, -91), (-1095, -366), (-36500, -1096)][n]
+            kind, query = window("movie", start, end, "primary_release_date")
+            yield kind, dict(query, **{"vote_count.gte": [5, 30, 80, 120][n]})
+
+
 def candidates(mode, seen, recent, today):
+    from shared.audience import exclusion_reason
     from .evening_delivery import franchise
-    kind = "tv" if mode == "news" else "movie"
-    query = ({"air_date.gte": str(today+timedelta(days=1)), "air_date.lte": str(today+timedelta(days=60)),
-              "with_status": "0", "without_genres": "10762,10767,10764,10763,10766"}
-             if mode == "news" else {"primary_release_date.lte": str(today),
-                                     "with_genres": "53|9648|12|878|27|80"})
+    keys, titles = blocked()
+    processed = set()
+    target = seen.get("target", today)
+    feeds = list(sources(mode, today))
+    if mode == "story" and target != today:
+        feeds = list(sources(mode, target))
+        for _, query in feeds:
+            query["primary_release_date.lte"] = min(str(today), query["primary_release_date.lte"])
     for page in range(1, 7):
-        listing = video.tmdb("discover/"+kind, language="ru-RU", page=page, include_adult="false",
-                             sort_by="popularity.desc", **{"vote_count.gte": 120}, **query)
         pool = []
-        for row in listing.get("results", []):
-            title = row.get("name" if kind == "tv" else "title") or ""
-            if (row["id"] in seen[kind] or not is_readable_title(title) or franchise(title) in recent
-                    or not re.search("[А-Яа-яЁё]", title) or len(row.get("overview") or "") < 105):
-                continue
-            score = (row.get("vote_average") or 0) + min(len(row["overview"]), 480)/110
-            pool.append((score, row))
-        for _, row in sorted(pool, key=lambda x: x[0], reverse=True):
-            try:
-                info = video.tmdb(f"{kind}/{row['id']}", language="ru-RU", append_to_response="credits,translations")
-                event = upcoming(info, today) if mode == "news" else None
-                if mode == "news" and not event:
+        for order, (kind, query) in enumerate(feeds):
+            listing = video.tmdb("discover/"+kind, language="ru-RU", page=page, include_adult="false",
+                                 sort_by="popularity.desc", **query)
+            for row in listing.get("results", []):
+                ident = row["id"]
+                title = row.get("name" if kind == "tv" else "title") or ""
+                if (ident in seen[kind] or (kind, ident) in processed or title in titles
+                        or not is_readable_title(title) or franchise(title) in recent
+                        or not re.search("[А-Яа-яЁё]", title) or len(row.get("overview") or "") < 105
+                        or exclusion_reason(dict(row, media_type=kind, title=title))):
                     continue
-                if mode == "story" and not ("1900" < (info.get("release_date") or "") <= str(today)):
+                processed.add((kind, ident))
+                pool.append((order, kind, ident))
+        ranked = []
+        # Interleave feeds so that returning shows cannot crowd out film franchises.
+        if mode in ("news", "premiere"):
+            pool = [entry for pair in zip_longest(
+                *( [r for r in pool if r[0] == i] for i in range(len(feeds)))) for entry in pair if entry]
+        for order, kind, ident in pool[:30]:
+            try:
+                info = video.tmdb(f"{kind}/{ident}", language="ru-RU", append_to_response="credits,translations")
+                event = (upcoming if kind == "tv" else sequel)(info, today) if mode == "news" else None
+                if mode == "news" and (not event or event["day"] <= str(target)):
+                    continue
+                release = info.get("release_date" if kind == "movie" else "first_air_date")
+                days = (date.fromisoformat(event["day"] if event else release or "") - today).days
+                if mode == "premiere" and not (target-today).days <= days <= 90:
+                    continue
+                if mode == "fresh" and days < (target-today).days-14:
+                    continue
+                if mode in ("fresh", "story") and not (-14 if mode == "fresh" else -36500) <= days <= 0:
                     continue
                 studio = next((c["name"] for c in info.get("production_companies", []) if c.get("name")), "")
                 title = info.get("name" if kind == "tv" else "title")
-                if not studio or not title or not info.get("overview") or info["id"] != row["id"]:
+                if not studio or not title or not info.get("overview") or info["id"] != ident:
                     continue
-                for url in video.trailer_urls(kind, info, str(today)):
-                    yield dict(info, title=title, media_type=kind, event=event, studio=studio), url
-            except (ValueError, RuntimeError, KeyError, OSError):
-                LOG.warning("Skipping unavailable TMDB item %s", row["id"])
-        if page >= listing.get("total_pages", page):
-            break
+                item = dict(info, title=title, media_type=kind, event=event, studio=studio,
+                            premiere=mode == "premiere", release=release)
+                links = list(islice((url for url in video.trailer_urls(kind, item, str(today))
+                                     if url not in keys), 4))
+                if not links:
+                    continue
+                weight = score(info, days, seen.get("followers", {}).get((kind, ident), 0),
+                               min(20, 12+len(links)*4), kind != seen.get("last"))
+                priority = order if mode == "story" else (0 if days <= 7 else 1 if days <= 30 else 2)
+                ranked.append((priority, -weight, item, links))
+                if len(ranked) >= 6:
+                    break
+            except (ValueError, RuntimeError, KeyError, OSError, TypeError):
+                LOG.warning("Skipping unavailable TMDB item %s", ident)
+        for _, _, item, links in sorted(ranked, key=lambda x: x[:2]):
+            for url in links:
+                yield item, url
 
 
 def validate(beats, facts):
@@ -192,6 +285,10 @@ def editorial(facts):
         "premiere": "Заинтересуй предстоящей премьерой без обещаний и выдуманных подробностей.",
         "story": "Помоги выбрать фильм на вечер, оставь развязку зрителю.",
     }[edition]
+    if facts.get("movie_sequel"):
+        direction = "Представь новый фильм из существующей серии по описанию. Не додумывай связь с другими частями."
+    elif facts.get("format") == "tv" and edition == "story":
+        direction = "Представь завязку недавно вышедшего сериала, не раскрывая финал."
     calls = []
     data = dict(facts, direction=direction)
     options, data["used_openings"] = invite_options(facts["recent_scripts"])
@@ -247,7 +344,7 @@ def editorial(facts):
         data["draft"] = draft.get("beats", [])
         draft, usage = ask(task + """ Ты второй редактор. Сверь с фактами каждый эпизод и имя.
         Внимательно проверь последние три реплики вместе с date_line. Удали смысловые повторы,
-        соседние однокоренные слова и любой второй призыв. Исправь errors. Верни весь текст
+        соседние однокоренные слова и любой второй призыв. Исправь только отмеченные в errors фразы, сохрани остальные дословно. Верни весь текст
         в beats и verified=true только после проверки фактов и отсутствия тавтологии.""", data)
         calls.append(usage)
         try:
@@ -265,7 +362,7 @@ def editorial(facts):
             Не придирайся к стилистическим предпочтениям и формату дат. Ответ JSON
             {"errors":[]} или {"errors":["проблемная фраза и естественная замена по фактам"]}.""",
                                dict(title=facts["title"], overview=facts["overview"],
-                                    original_overview=facts.get("original_overview"),
+                                    original_overview=facts.get("original_overview"), required_names=facts.get("required_names"),
                                     lines=writer.history_lines(beats)))
             calls.append(usage)
             if audit["errors"]:
@@ -297,20 +394,26 @@ def dated_line(subject, day):
 
 def event_text(event):
     day = date.fromisoformat(event["day"])
+    if "collection" in event:
+        return f"Новый фильм серии · {day:%d.%m.%Y}"
     return f"Сезон {event['season']} · Серия {event['episode']} · {day:%d.%m.%Y}"
 
 
 def render(item, trailer, work, today):
     from .shorts_publisher import ShortsPublisher
     event = item["event"]
-    mode = "news" if event else "story"
+    mode = "premiere" if item.get("premiere") else "news" if event else "story"
     framing = {}
     shots = director.analyze(trailer, magazine=True, framing=framing)
     director.continuous_parts(shots, 35)
-    facts = dict(title=item["title"], overview=item["overview"], edition=mode, **story_facts(item))
-    if event:
+    facts = dict(title=item["title"], overview=item["overview"], edition=mode, format=item["media_type"], **story_facts(item))
+    if event and "collection" in event:
+        facts.update(movie_sequel=True, date_line=dated_line("Премьера", date.fromisoformat(event["day"])))
+    elif event:
         subject = "Новый сезон стартует" if event["episode"] == 1 else "Следующая серия выйдет"
         facts["date_line"] = dated_line(subject, date.fromisoformat(event["day"]))
+    if item.get("premiere"):
+        facts.update(premiere=True, date_line=dated_line("Премьера", date.fromisoformat(item["release"])))
     beats = writer.reviewed(facts, editor=editorial)
     speak = director.narration(video.speech_kit)
     clips = speak(beats)
@@ -322,16 +425,18 @@ def render(item, trailer, work, today):
         raise ValueError("Invalid magazine video")
     if event:
         guide = work/"telegram.mp4"
-        last = dict(speech=GUIDE, shot="wide", tone="warm")
+        invite = GUIDE if item["media_type"] == "tv" else (
+            "Введи название в КиноЖдуне и нажми «Следить за премьерой». Бот напомнит о выходе фильма.")
+        last = dict(speech=invite, shot="wide", tone="warm")
         variant = [*beats[:-1], last]
         director.produce(trailer, item["title"], variant, guide, synth=speak(variant),
-                         guide=True, series=True, **options)
+                         guide=True, series=item["media_type"] == "tv", **options)
         if not ShortsPublisher.validate_short(guide):
             raise ValueError("Invalid Scenora guide")
     quality.record(target, mode, item["media_type"], item["id"])
     if event:
         quality.record(guide, mode, item["media_type"], item["id"], guide=True)
-    entry = {k: item.get(k) for k in ("title","id","media_type","overview","poster_path","event")}
+    entry = {k: item.get(k) for k in ("title","id","media_type","overview","poster_path","event","release","premiere")}
     if event:
         entry["overview"] = event_text(event) + " (TMDB). " + entry["overview"]
     return dict(type="evening", item=entry, card=dict(studio=item["studio"], edition=mode),
@@ -339,16 +444,21 @@ def render(item, trailer, work, today):
 
 
 def build(work, mode, seen, recent, today):
-    from itertools import islice
     tried = set()
+    if writer.ledger().exists():
+        used, cap, *_ = writer.budget()
+        if used >= cap:
+            LOG.warning("Monthly script limit reached %s/%s", used, cap)
+            return None
     attempts = 0
     for item, url in islice(candidates(mode, seen, recent, today), 42):
-        if item["id"] in tried:
+        key = (item.get("media_type"), item["id"])
+        if key in tried:
             continue
         trailer = work/(url[-11:] + ".mp4")
         try:
-            from .premiere_trailer import HD_TRAILER_FORMAT
-            if not video.download_trailer(url, trailer, format_selector=HD_TRAILER_FORMAT):
+            if not video.download_trailer(url, trailer, format_selector="bv[height>=1080][height<=2160][vcodec!^=av01]"):
+                reject(url, 6)
                 continue
             result = render(item, trailer, work, today)
             LOG.info("Magazine %s ready: %s", mode, item["title"])
@@ -356,8 +466,10 @@ def build(work, mode, seen, recent, today):
         except Exception as exc:
             LOG.warning("Magazine %s skipped TMDB %s (%s)", mode, item["id"],
                         str(exc)[:120] if isinstance(exc, ValueError) else type(exc).__name__)
-            if not isinstance(exc, director.ShortTrailer):
-                tried.add(item["id"])
+            if isinstance(exc, director.ShortTrailer):
+                reject(url, 168)
+            else:
+                tried.add(key)
                 attempts += 1
             if "Monthly script limit reached" in str(exc):
                 break
@@ -370,10 +482,19 @@ def build(work, mode, seen, recent, today):
 
 def still_valid(data, today):
     event = data["item"].get("event")
+    if data["card"]["edition"] == "premiere":
+        item = data["item"]
+        kind = item["media_type"]
+        info = video.tmdb(f"{kind}/{item['id']}", language="ru-RU")
+        release = info.get("release_date" if kind == "movie" else "first_air_date")
+        return release == item["release"] and today <= date.fromisoformat(release) <= today+timedelta(days=90)
     if data["card"]["edition"] == "story":
         return not event
     if not event or not data["telegram"]:
         return False
+    if "collection" in event:
+        info = video.tmdb("movie/"+str(data["item"]["id"]), language="ru-RU")
+        return sequel(info, today) == event
     info = video.tmdb("tv/"+str(data["item"]["id"]), language="ru-RU")
     return upcoming(info, today) == event
 
@@ -395,7 +516,7 @@ def prepare(folder, mode, seen, recent, today):
     with TemporaryDirectory(dir=folder.parent) as tmp:
         work = Path(tmp)
         result = build(work, mode, seen, recent, today)
-        if not result:
+        if not result or not ready(work, result):
             return
         (work/"magazine.json").write_text(json.dumps(result), encoding="utf8")
         work.rename(folder)
@@ -448,14 +569,6 @@ def stage(today, mode, seen, recent):
 
 
 async def prepare_job(session_factory, settings, mode):
-    import asyncio
-    from types import SimpleNamespace
-    from .evening_delivery import recommendation_history, recent_titles
-    if not (writer.enabled() and settings.CHANNEL_POSTING_ENABLED and settings.CHANNEL_AUTO_PUBLISH
-            and settings.SHORTS_ENABLED and settings.SHORTS_AUTO_PUBLISH and settings.TELEGRAM_CHANNEL_ID):
-        return
-    today = datetime.now(MSK).date()
-    publisher = SimpleNamespace(session_factory=session_factory)
-    seen, _ = await recommendation_history(publisher)
-    recent = await recent_titles(publisher)
-    await asyncio.to_thread(stage, today, mode, seen, recent)
+    from .shorts_stock import replenish
+    target = {"reserve-1000": "premiere", "reserve-1230": "news", "reserve-1900": "story"}
+    await replenish(session_factory, settings, target.get(mode, mode))

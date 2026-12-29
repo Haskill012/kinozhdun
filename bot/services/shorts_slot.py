@@ -20,6 +20,10 @@ async def publish_reserved_slot(publisher):
         from bot.services.evening_delivery import publish_evening_short
         result = await publish_evening_short(publisher, reserved=slot)
         return True, result
+    return await deliver_premiere(publisher, slot, item)
+
+
+async def deliver_premiere(publisher, slot, item):
     item["release_date"] = date.fromisoformat(item["release_date"])
     item.setdefault("season_number", None)
     short = ShortsPublisher(publisher.settings, publisher.bot)

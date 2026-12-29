@@ -1,0 +1,87 @@
+from datetime import date, datetime, timedelta
+import json
+import sqlite3
+import time
+
+import pytest
+
+from bot.services import magazine as m, shorts_stock as stock, shorts_writer as writer
+
+
+def test_budget_resets_and_warns_once(tmp_path, monkeypatch):
+    monkeypatch.setenv("SHORTS_USAGE_DB", str(tmp_path/"director.sqlite3"))
+    monkeypatch.delenv("SHORTS_MONTHLY_ATTEMPTS", raising=False)
+    assert writer.budget()[:2] == (0, 350)
+    writer.ledger().touch()
+    writer.budget()
+    with sqlite3.connect(writer.ledger()) as db:
+        db.execute("INSERT INTO scripts VALUES (1,'past',NULL)")
+        db.executemany("INSERT INTO scripts VALUES (?, 'new', NULL)", [(int(time.time()),)]*245)
+    assert writer.budget(True) == (245, 350, 0, 70)
+    assert writer.budget(True)[3] is None
+    assert "new" in m.blocked()[1]
+    with pytest.raises(ValueError, match="cooldown"):
+        writer.reviewed({"title":"new"})
+    m.reject("trailer", 168)
+    assert "trailer" in m.blocked()[0]
+    assert writer.budget()[0] == 245
+
+
+def test_repair_json():
+    assert writer.parse_reply('\x60\x60\x60json\n{"title":"a\nb"}\n\x60\x60\x60') == {"title":"a\nb"}
+    with pytest.raises(ValueError):
+        writer.parse_reply("[1]")
+
+
+def test_target_and_priority():
+    now = datetime(2026,12,29,18,30)
+    goals = list(stock.plan(now))
+    assert len(set(goals)) == 12
+    assert goals[0] == ("story", now.date())
+    assert goals[1] == ("premiere", date(2026,12,30))
+    assert [kind for kind, _ in m.sources("fresh", now.date())] == ["movie","tv"]
+    assert m.score({}, 1, 4, 20, True) > m.score({}, 45, 0, 20, True)
+    assert m.score(dict(popularity=100, overview="a"*500), 0, 5, 20, True) == 100
+
+
+def test_stock_filters_old_and_changed_dates(tmp_path, monkeypatch):
+    monkeypatch.setattr(stock, "ROOT", tmp_path)
+    monkeypatch.setattr(m, "ready", lambda *args: True)
+    today = date(2026,12,29)
+    seen = {"movie": set(), "tv":set()}
+    for mode in ("fresh", "premiere"):
+        folder = tmp_path/f"{today}_{mode}"/"item"
+        folder.mkdir(parents=True)
+        data = dict(item=dict(media_type="movie", id=4, title="Кит", release="2026-12-01"),
+                    card=dict(edition="story" if mode == "fresh" else mode))
+        (folder/"magazine.json").write_text(json.dumps(data))
+        assert not stock.take(mode, seen, set(), today)
+        data["item"]["release"] = str(today)
+        (folder/"magazine.json").write_text(json.dumps(data))
+        monkeypatch.setattr(m.video,"tmdb",lambda *a, **kw: {"release_date":"2027-01-03"})
+        assert bool(stock.take(mode, seen, set(), today)) == (mode == "fresh")
+        assert not stock.take(mode, seen, {"кит"}, today)
+
+
+def test_no_second_spend_after_limit(monkeypatch, tmp_path):
+    monkeypatch.setenv("SHORTS_USAGE_DB", str(tmp_path/"db"))
+    writer.ledger().touch()
+    monkeypatch.setattr(writer,"budget",lambda: (350,350,0,None))
+    monkeypatch.setattr(m,"candidates",lambda *a: pytest.fail("unexpected download"))
+    assert m.build(tmp_path, "story", {}, set(), date.today()) is None
+
+
+def test_sequel_needs_earlier_release(monkeypatch):
+    today = date(2026,12,29)
+    parts = []
+    monkeypatch.setattr(m.video, "tmdb", lambda *a, **kw: {"parts": parts})
+    item = dict(id=123, release_date="2027-01-10", belongs_to_collection={"id": 17})
+    assert not m.sequel(item, today)
+    parts.append(dict(id=1, release_date="2024-01-01"))
+    assert m.sequel(item, today) == {"collection":17, "day":"2027-01-10"}
+
+
+def test_story_distribution():
+    today = date(2026,12,29)
+    votes = [next(m.sources("story", today+timedelta(days=i)))[1]["vote_count.gte"] for i in range(10)]
+    assert [votes.count(v) for v in (5,30,80,120)] == [4,3,2,1]

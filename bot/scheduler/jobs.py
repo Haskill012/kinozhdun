@@ -1,5 +1,6 @@
 """Фоновые периодические задачи планировщика APScheduler."""
 
+import asyncio
 import logging
 import os
 from pathlib import Path
@@ -243,7 +244,9 @@ async def daily_shorts_job(
     try:
         publisher = ChannelPublisher(session_factory, settings, bot, tmdb_client=tmdb_client)
         from bot.services.shorts_writer import enabled
-        if not enabled():
+        from bot.services import shorts_stock as stock
+        has_stock = any(stock.ROOT.glob("*/*/magazine.json"))
+        if not enabled() and not has_stock:
             reason = "DeepSeek или режиссёр недоступен"
             return
         from bot.services.shorts_slot import publish_reserved_slot
@@ -257,7 +260,20 @@ async def daily_shorts_job(
             post = await publish_evening_short(publisher, edition=edition)
             logger.info("Выпуск %s: %s", edition, getattr(post, "status", "не подготовлен"))
             return
-        post = await publisher.create_daily_premiere_short()
+        from bot.services.shorts_slot import deliver_premiere
+        today = datetime.now(ZoneInfo("Europe/Moscow")).date()
+        prepared = None
+        if has_stock:
+            seen, recent = await stock.history(session_factory)
+            prepared = await asyncio.to_thread(stock.take, "premiere", seen, recent, today)
+        if prepared:
+            folder, data = prepared
+            item = data["item"]
+            _, post = await deliver_premiere(publisher, folder, dict(
+                title=item["title"], tmdb_id=item["id"], media_type=item["media_type"],
+                release_date=item["release"], overview=item["overview"], poster_path=item.get("poster_path")))
+        elif enabled():
+            post = await publisher.create_daily_premiere_short()
         # Never replace a post after any delivery attempt (including uncertain transport failures).
         if post is None or post.status == "generation_failed":
             if post is not None:
@@ -278,6 +294,12 @@ async def daily_shorts_job(
         logger.error(f"Ошибка при создании ежедневного шортса: {e}", exc_info=True)
     finally:
         if getattr(post, "status", None) != "published":
+            from bot.services.shorts_writer import budget
+            used, cap, *_ = budget()
+            if used >= cap:
+                reason = f"исчерпан лимит сценариев {used}/{cap}, подходящий запас закончился"
+            elif not enabled():
+                reason = "DeepSeek или режиссёр недоступен, подходящий запас закончился"
             if post is not None:
                 reason = f"пост №{post.id}, статус {post.status}"
             await alert(bot, settings, f"{slot} · {label}. Публикация не подтверждена — {reason}.")
@@ -619,6 +641,10 @@ def setup_scheduler(
                 scheduler.add_job(alert, args=[bot, settings, f"{stamp}. Планировщик пропустил выпуск."])
 
     scheduler.add_listener(report_skipped_slot, EVENT_JOB_MISSED | EVENT_JOB_MAX_INSTANCES)
+    from bot.services.shorts_stock import replenish
+    scheduler.add_job(replenish, "cron", minute="6,21,36,51", coalesce=True, max_instances=1,
+                      kwargs=dict(session_factory=session_factory, settings=settings, bot=bot),
+                      id="shorts_stock", replace_existing=True)
     shorts_slots = getattr(settings, "SHORTS_SCHEDULE_SLOTS", ((10, 0), *SCHEDULE))
     for idx, (sh_hour, sh_min) in enumerate(shorts_slots):
         edition = SCHEDULE.get((sh_hour, sh_min))

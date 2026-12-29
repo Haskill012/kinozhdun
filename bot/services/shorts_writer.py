@@ -128,7 +128,7 @@ tense для паузы, urgent для действия, warm для пригл�
                   {"Authorization": "Bearer " + key, "Content-Type": "application/json"})
     with build_opener(NoRedirect).open(req, timeout=45) as response:
         result = json.load(response)
-    data = json.loads(result["choices"][0]["message"]["content"])
+    data = parse_reply(result["choices"][0]["message"]["content"])
     if draft and data.get("verified") is not True:
         import logging
         logging.getLogger(__name__).info("Rejected review usage: %s", result["usage"])
@@ -300,19 +300,63 @@ def history_lines(beats):
     return [beat["speech"] for beat in beats]
 
 
+def parse_reply(raw):
+    # Recover markdown wrappers and literal line breaks inside quoted strings only.
+    raw = re.sub(r"^```(?:json)?|```$", "", raw.strip(), flags=re.I)
+    result = json.loads(raw, strict=False)
+    if not isinstance(result, dict):
+        raise ValueError("Expected a JSON object")
+    return result
+
+
+def ledger():
+    return Path(os.getenv("SHORTS_USAGE_DB", "/app/data/director.sqlite3"))
+
+
+def limit():
+    return int(os.getenv("SHORTS_MONTHLY_ATTEMPTS", "350"))
+
+
+def budget(notify=False):
+    path = ledger()
+    if not path.parent.exists():
+        return 0, limit(), 0, None
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS scripts (ts INTEGER, title TEXT, usage TEXT)")
+        rows = db.execute("SELECT usage FROM scripts WHERE ts >= strftime('%s','now','start of month')").fetchall()
+        cost = 0
+        for (raw,) in rows:
+            try:
+                cost += sum(price(call) for call in json.loads(raw or "[]"))
+            except (KeyError, TypeError, ValueError):
+                continue
+        used = len(rows)
+        level = max((p for p in (70, 85, 95, 100) if used*100 >= limit()*p), default=None)
+        if notify and level:
+            db.execute("CREATE TABLE IF NOT EXISTS warnings (month TEXT PRIMARY KEY, level INTEGER)")
+            if not db.execute("INSERT INTO warnings VALUES(strftime('%Y-%m','now'),?) "
+                              "ON CONFLICT(month) DO UPDATE SET level=excluded.level WHERE level<excluded.level",
+                              (level,)).rowcount:
+                level = None
+    return used, limit(), cost, level
+
+
 def reviewed(facts, editor=None):
     if editor is None and facts.get("edition"):
         from .magazine import editorial as editor
     facts = dict(facts, rubric="premiere" if facts.get("premiere") else rubric())
     # Reserve one episode including all drafts, reviews and repairs.
-    path = Path(os.getenv("SHORTS_USAGE_DB", "/app/data/director.sqlite3"))
+    path = ledger()
     with sqlite3.connect(path) as db:
         db.execute("CREATE TABLE IF NOT EXISTS scripts (ts INTEGER, title TEXT, usage TEXT)")
         db.execute("CREATE TABLE IF NOT EXISTS script_history (id INTEGER PRIMARY KEY, lines TEXT NOT NULL)")
         db.execute("BEGIN IMMEDIATE")
         used = db.execute("SELECT count(*) FROM scripts WHERE ts >= strftime('%s','now','start of month')").fetchone()[0]
-        if used >= int(os.getenv("SHORTS_MONTHLY_ATTEMPTS", "120")):
+        if used >= limit():
             raise ValueError("Monthly script limit reached")
+        if db.execute("SELECT count(*) FROM scripts WHERE title=? AND usage IS NULL AND ts>=?",
+                      (facts["title"], int(time.time())-604800)).fetchone()[0] >= 2:
+            raise ValueError("Script cooldown")
         row = db.execute("INSERT INTO scripts VALUES(?,?,NULL)", (int(time.time()), facts["title"])).lastrowid
         db.commit()
         calls = []
