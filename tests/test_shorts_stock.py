@@ -94,3 +94,32 @@ def test_invitation_repairs():
     assert len(options) > writer.HISTORY_SIZE
     assert all(m.valid_invite(line) for line in options)
     assert len({tuple(writer.tokens(line)[:3]) for line in options}) == len(options)
+
+
+def test_real_audio_required(tmp_path):
+    sound = tmp_path/"source.wav"
+    m.director.ff("-f","lavfi","-i","anullsrc","-t",2,sound)
+    with pytest.raises(m.director.ShortTrailer):
+        m.director.check_bed(sound)
+    m.director.ff("-f","lavfi","-i","sine=frequency=470","-t",2,sound)
+    assert -30 < m.director.check_bed(sound) < -10
+    silent = tmp_path/"source.mp4"
+    m.director.ff("-f","lavfi","-i","color=size=64x64","-an","-t",1,silent)
+    with pytest.raises(m.director.ShortTrailer):
+        m.director.check_bed(silent)
+
+
+def test_library_matching(tmp_path, monkeypatch):
+    from bot.services import shorts_library
+    monkeypatch.setenv("SHORTS_LIBRARY", str(tmp_path))
+    paths = []
+    for name in ("tmdb-movie-17", "tmdb-tv-17", "unknown-17"):
+        folder = tmp_path/name
+        folder.mkdir()
+        path = folder/"source.mp4"
+        path.write_bytes(bytes(100001))
+        paths.append(path)
+    mapping = shorts_library.index()
+    assert mapping["movie",17] == [paths[0]]
+    assert mapping["tv",17] == [paths[1]]
+    assert not any(paths[2] in files for files in mapping.values())

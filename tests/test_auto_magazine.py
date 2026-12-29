@@ -140,6 +140,7 @@ def test_stage_no_publish(tmp_path, monkeypatch, mode):
         calls.append((beats,kw))
         target.write_bytes(b"media")
     monkeypatch.setattr(m.director,"produce",produce)
+    monkeypatch.setattr(m.director, "check_bed", lambda *a: -18)
     monkeypatch.setattr(m.director, "analyze", lambda *a, **kw: [(0, 45)])
     item = dict(title="Загадка",id=2,overview="Загадка",studio="studio",
                 media_type="tv" if mode=="news" else "movie",

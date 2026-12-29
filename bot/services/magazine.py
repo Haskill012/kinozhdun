@@ -2,7 +2,7 @@
 import json
 import sqlite3
 import time
-from itertools import islice, zip_longest
+from itertools import islice
 import logging
 import re
 from datetime import date, datetime, timedelta
@@ -134,68 +134,58 @@ def candidates(mode, seen, recent, today):
     from shared.audience import exclusion_reason
     from .evening_delivery import franchise
     keys, titles = blocked()
-    processed = set()
+    from .shorts_library import index
     target = seen.get("target", today)
-    feeds = list(sources(mode, today))
-    if mode == "story" and target != today:
-        feeds = list(sources(mode, target))
-        for _, query in feeds:
-            query["primary_release_date.lte"] = min(str(today), query["primary_release_date.lte"])
-    for page in range(1, 7):
-        pool = []
-        for order, (kind, query) in enumerate(feeds):
-            listing = video.tmdb("discover/"+kind, language="ru-RU", page=page, include_adult="false",
-                                 sort_by="popularity.desc", **query)
-            for row in listing.get("results", []):
-                ident = row["id"]
-                title = row.get("name" if kind == "tv" else "title") or ""
-                if (ident in seen[kind] or (kind, ident) in processed or title in titles
-                        or not is_readable_title(title) or franchise(title) in recent
-                        or not re.search("[А-Яа-яЁё]", title) or len(row.get("overview") or "") < 105
-                        or exclusion_reason(dict(row, media_type=kind, title=title))):
+    feeds = list(sources(mode, target))
+    ranked = []
+    library = index()
+    for key, paths in seen.get("cached", {}).items():
+        library.setdefault(key, []).extend(paths)
+    for (kind, ident), paths in library.items():
+        if ident in seen[kind] or not any(k == kind for k, _ in feeds):
+            continue
+        links = [p for p in paths if str(p) not in keys]
+        if not links:
+            continue
+        try:
+            info = video.tmdb(f"{kind}/{ident}", language="ru-RU", append_to_response="credits,translations")
+            title = info.get("name" if kind == "tv" else "title") or ""
+            if (info.get("adult") or title in titles or not is_readable_title(title)
+                    or franchise(title) in recent or not re.search("[А-Яа-яЁё]", title)
+                    or len(info.get("overview") or "") < 105
+                    or exclusion_reason(dict(info, media_type=kind, title=title))):
+                continue
+            event = (upcoming if kind == "tv" else sequel)(info, today) if mode == "news" else None
+            if mode == "news" and (not event or event["day"] <= str(target)):
+                continue
+            release = info.get("release_date" if kind == "movie" else "first_air_date")
+            days = (date.fromisoformat(event["day"] if event else release or "") - today).days
+            if mode == "premiere" and not (target-today).days <= days <= 90:
+                continue
+            if mode == "fresh" and not (target-today).days-14 <= days <= 0:
+                continue
+            priority = 0 if days <= 7 else 1 if days <= 30 else 2
+            if mode == "story":
+                if days > 0:
                     continue
-                processed.add((kind, ident))
-                pool.append((order, kind, ident))
-        ranked = []
-        # Interleave feeds so that returning shows cannot crowd out film franchises.
-        if mode in ("news", "premiere", "fresh"):
-            groups = [[r for r in pool if r[0] == i] for i in range(len(feeds))]
-            pool = [entry for pair in zip_longest(*groups) for entry in pair if entry]
-        for order, kind, ident in pool[:30]:
-            try:
-                info = video.tmdb(f"{kind}/{ident}", language="ru-RU", append_to_response="credits,translations")
-                event = (upcoming if kind == "tv" else sequel)(info, today) if mode == "news" else None
-                if mode == "news" and (not event or event["day"] <= str(target)):
+                priority = next((n for n, (_, q) in enumerate(feeds)
+                                 if q["primary_release_date.gte"] <= release <= q["primary_release_date.lte"]
+                                 and (info.get("vote_count") or 0) >= q["vote_count.gte"]), None)
+                if priority is None:
                     continue
-                release = info.get("release_date" if kind == "movie" else "first_air_date")
-                days = (date.fromisoformat(event["day"] if event else release or "") - today).days
-                if mode == "premiere" and not (target-today).days <= days <= 90:
-                    continue
-                if mode == "fresh" and days < (target-today).days-14:
-                    continue
-                if mode in ("fresh", "story") and not (-14 if mode == "fresh" else -36500) <= days <= 0:
-                    continue
-                studio = next((c["name"] for c in info.get("production_companies", []) if c.get("name")), "")
-                title = info.get("name" if kind == "tv" else "title")
-                if not studio or not title or not info.get("overview") or info["id"] != ident:
-                    continue
-                item = dict(info, title=title, media_type=kind, event=event, studio=studio,
-                            premiere=mode == "premiere", release=release)
-                links = list(islice((url for url in video.trailer_urls(kind, item, str(today))
-                                     if url not in keys), 4))
-                if not links:
-                    continue
-                weight = score(info, days, seen.get("followers", {}).get((kind, ident), 0),
-                               min(20, 12+len(links)*4), kind != seen.get("last"))
-                priority = order if mode == "story" else (0 if days <= 7 else 1 if days <= 30 else 2)
-                ranked.append((priority, -weight, item, links))
-                if len(ranked) >= 6:
-                    break
-            except (ValueError, RuntimeError, KeyError, OSError, TypeError):
-                LOG.warning("Skipping unavailable TMDB item %s", ident)
-        for _, _, item, links in sorted(ranked, key=lambda x: x[:2]):
-            for url in links:
-                yield item, url
+            studio = next((c["name"] for c in info.get("production_companies", []) if c.get("name")), "")
+            if not studio or info["id"] != ident:
+                continue
+            item = dict(info, title=title, media_type=kind, event=event, studio=studio,
+                        premiere=mode == "premiere", release=release)
+            weight = score(info, days, seen.get("followers", {}).get((kind, ident), 0),
+                           min(20, 12+len(links)*4), kind != seen.get("last"))
+            ranked.append((priority, -weight, item, links))
+        except (ValueError, RuntimeError, KeyError, OSError, TypeError):
+            LOG.warning("Skipping unavailable TMDB item %s", ident)
+    for _, _, item, links in sorted(ranked, key=lambda x: x[:2]):
+        for path in links:
+            yield item, path
 
 
 def validate(beats, facts):
@@ -437,9 +427,12 @@ def render(item, trailer, work, today):
     event = item["event"]
     mode = "premiere" if item.get("premiere") else "news" if event else "story"
     framing = {}
+    director.check_bed(trailer)
     shots = director.analyze(trailer, magazine=True, framing=framing)
-    director.continuous_parts(shots, 35)
+    director.continuous_parts(shots, 30)
     facts = dict(title=item["title"], overview=item["overview"], edition=mode, format=item["media_type"], **story_facts(item))
+    for field in ("cast", "directors", "creators", "required_names"):
+        facts[field] = [name for name in facts.get(field, []) if re.search("[А-Яа-яЁё]", name)]
     if event and "collection" in event:
         facts.update(movie_sequel=True, date_line=dated_line("Премьера", date.fromisoformat(event["day"])))
     elif event:
@@ -492,12 +485,8 @@ def build(work, mode, seen, recent, today):
         if key in tried:
             continue
         note("трейлеров")
-        trailer = work/(url[-11:] + ".mp4")
+        trailer = Path(url)
         try:
-            if not video.download_trailer(url, trailer, format_selector="bv[height>=1080][height<=2160][vcodec!^=av01]"):
-                note("ошибок загрузки")
-                reject(url, 6)
-                continue
             result = render(item, trailer, work, today)
             LOG.info("Magazine %s ready: %s", mode, item["title"])
             return result
@@ -506,7 +495,7 @@ def build(work, mode, seen, recent, today):
                         str(exc)[:120] if isinstance(exc, ValueError) else type(exc).__name__)
             if isinstance(exc, director.ShortTrailer):
                 note("мало чистых кадров")
-                reject(url, 168)
+                reject(str(url), 168)
             else:
                 note("отказов редактора" if "script" in str(exc).lower() else "ошибок производства")
                 tried.add(key)
@@ -515,8 +504,6 @@ def build(work, mode, seen, recent, today):
                 break
             if attempts >= 6:
                 break
-        finally:
-            trailer.unlink(missing_ok=True)
     return None
 
 

@@ -626,81 +626,24 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
         if used >= cap or post.title in blocked()[1]:
             return None
 
-        # Если шортса нет в кэше, скачиваем официальный видео-трейлер
+        from .shorts_library import index
         work_dir = self.output_root / f"gen_{post.id}"
         work_dir.mkdir(parents=True, exist_ok=True)
 
         trailer_raw = work_dir / "trailer_hd.mp4"
-        if not trailer_raw.exists() or trailer_raw.stat().st_size < 100_000:
-            trailer_targets = []
-            if post.trailer_url:
-                t_str = post.trailer_url.strip()
-                if t_str.startswith("http"):
-                    trailer_targets.append(t_str)
-                elif len(t_str) == 11 and " " not in t_str:
-                    trailer_targets.append(f"https://www.youtube.com/watch?v={t_str}")
-
-            trailer_targets.append(f"ytsearch1:{post.title} трейлер официальный на русском")
-            trailer_targets.append(f"vksearch:{post.title} трейлер официальный на русском")
-            trailer_targets.append(f"rutubesearch:{post.title} трейлер")
-
-            vpn_source = os.getenv("SHORTS_YOUTUBE_SOURCE")
-            if not vpn_source:
+        from .shorts_director import check_bed, ShortTrailer
+        for source in [trailer_raw, *index().get((post.media_type, post.tmdb_id), [])]:
+            if source.is_file():
                 try:
-                    res = subprocess.run(["ip", "-4", "addr", "show", "awg0"], capture_output=True, text=True)
-                    m = re.search(r"inet\s+([0-9.]+)", res.stdout)
-                    if m:
-                        vpn_source = m.group(1)
-                except Exception:
-                    pass
+                    await asyncio.to_thread(check_bed, source)
+                    trailer_raw = source
+                    break
+                except ShortTrailer:
+                    continue
+        else:
+            logger.warning("Нет исходника с проверенным звуком для поста #%s", post.id)
+            return None
 
-            import yt_dlp
-            downloaded = False
-            for target in trailer_targets:
-                logger.info("Скачивание трейлера для поста #%s: %s", post.id, target)
-                ydl_opts = {
-                    "format": "bv[height>=1080][height<=2160][vcodec!^=av01]",
-                    "ffmpeg_location": FFMPEG_EXE,
-                    "noprogress": True,
-                    "outtmpl": str(trailer_raw),
-                    "merge_output_format": "mp4",
-                    "quiet": True,
-                    "noplaylist": True,
-                    "socket_timeout": 15,
-                    "retries": 1,
-                    "extractor_retries": 1,
-                }
-                hostname = (urllib.parse.urlsplit(target).hostname or "").lower()
-                is_youtube = (
-                    target.startswith("ytsearch")
-                    or hostname in {"youtube.com", "youtu.be", "youtube-nocookie.com"}
-                    or hostname.endswith((".youtube.com", ".youtu.be", ".youtube-nocookie.com"))
-                )
-                if is_youtube and vpn_source:
-                    ydl_opts["source_address"] = vpn_source
-                    ydl_opts["force_ipv4"] = True
-
-                try:
-                    def download():
-                        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                            ydl.download([target])
-
-                    await asyncio.to_thread(download)
-                    if trailer_raw.exists() and trailer_raw.stat().st_size >= 100_000:
-                        downloaded = True
-                        break
-                except Exception as e:
-                    logger.warning("Не удалось скачать трейлер «%s» (%s)", target, type(e).__name__)
-
-            if not downloaded or not trailer_raw.exists() or trailer_raw.stat().st_size < 100_000:
-                logger.warning(
-                    "Для поста #%s нет доступного видео-трейлера. "
-                    "Генерация шортса отменена: ролики должны быть ТОЛЬКО с реальным видеорядом (статичные картинки строго запрещены)",
-                    post.id,
-                )
-                return None
-
-        # Проверяем валидность и длительность скачанного видеофайла
         trailer_dur = self.get_media_duration(trailer_raw)
         if trailer_dur < 5.0:
             logger.warning(

@@ -426,6 +426,26 @@ def timed_parts(starts, ends):
     return parts
 
 
+def check_bed(path, *, concat=False):
+    """Require audible program audio before adding any voice-over."""
+    import numpy as np
+    args = ["-f", "concat", "-safe", "0"] if concat else []
+    try:
+        source = Path(path).resolve()
+        raw = subprocess.run([encoder(), "-hide_banner", "-loglevel", "error", "-nostdin",
+                              *args, "-i", source.name, "-map", "0:a:0", "-t", "300", "-ac", "1",
+                              "-ar", "8000", "-f", "f32le", "-"], cwd=source.parent, capture_output=True,
+                             check=True, timeout=60).stdout
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ShortTrailer("Нет читаемой звуковой дорожки") from exc
+    pcm = np.frombuffer(raw, dtype="<f4")
+    blocks = pcm[:len(pcm)//2000*2000].reshape(-1, 2000)
+    rms = np.sqrt(np.mean(blocks**2, axis=1))
+    if len(rms) < 4 or np.mean(rms > .00316) < .30 or not np.isfinite(rms).all():
+        raise ShortTrailer("Звуковая дорожка отсутствует или слишком тихая")
+    return float(20*np.log10(np.sqrt(np.mean(rms**2))))
+
+
 def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
             guide=False, score=None, series=False, frames=None, logo=None, rating=None,
             starts=None, section=None, notes=(), focus=None, year=None, genre=None, analysis=None):
@@ -474,11 +494,6 @@ def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
         visible = [w for w in words if cue is None or w[0] < cue]
         shorts_titles.header(work/"header.png", title, year, genre, rating)
         subtitles = shorts_titles.animation(visible, duration)
-        # Official video-only streams need a silent track for the existing mixer.
-        probe = subprocess.run([encoder(), "-hide_banner", "-nostdin", "-i", str(source)],
-                               capture_output=True, timeout=15)
-        has_audio = b"Audio:" in probe.stderr
-        silence = [] if has_audio else ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
         playlist = []
         for i, ((start, length), center) in enumerate(zip(parts, centers, strict=True)):
             name = f"{i}.mov"
@@ -489,18 +504,21 @@ def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
             if section:
                 gamma = 1.42 if i == 0 and section in ("ДЕТАЛИ", "СЮЖЕТ") else 1.13
                 crop += f",eq=gamma={gamma}:saturation=1.08"
-            ff("-ss", start, "-threads", 2, "-i", source, *silence, "-t", length, "-vf", crop,
-               "-map", "0:v:0", "-map", "0:a:0" if has_audio else "1:a:0",
+            ff("-ss", start, "-threads", 2, "-i", source, "-t", length, "-vf", crop,
+               "-map", "0:v:0", "-map", "0:a:0",
                "-af", f"afade=d=0.05,afade=t=out:st={max(0, length-.10)}:d=0.09",
                "-c:a", "pcm_s16le", "-ar", 48000, "-ac", 2,
                "-c:v", "libx264", "-crf", 15, "-preset", "veryfast", "-threads", 2,
                work / name)
             playlist.append(f"file '{name}'\nduration {length}")
         (work / "list.txt").write_text("\n".join(playlist), encoding="ascii")
+        level = check_bed(work / "list.txt", concat=True)
+        # Aim for -24 dBFS before ducking. Limit amplification of quiet sources.
+        gain = min(3.0, 10 ** ((-24-level)/20))
         mix = ("[1:a]highpass=f=65,acompressor=threshold=0.12:ratio=2:attack=10:release=140,"
                "loudnorm=I=-16:TP=-2:LRA=7,aresample=48000,apad,asplit=2[voice][key];"
-               "[0:a]volume=0.32[bed];"
-               "[bed][key]sidechaincompress=threshold=0.025:ratio=10:attack=12:release=180[duck];"
+               f"[0:a]volume={gain:.5f}[bed];"
+               "[bed][key]sidechaincompress=threshold=0.035:ratio=4:attack=12:release=180[duck];"
                f"[duck][voice]amix=inputs=2:duration=first:normalize=0,afade=t=out:st={duration-.32}:d=0.32,"
                "alimiter=limit=0.93[a];"
                "[0:v]scale=1080:1920,setsar=1,fps=30,tpad=stop_mode=clone:stop_duration=1[back];"

@@ -15,7 +15,7 @@ from .evening_delivery import franchise, recommendation_history, recent_titles
 
 LOG = logging.getLogger(__name__)
 SLOTS = {"story": (19, 0), "premiere": (10, 0), "news": (12, 30), "fresh": (0, 0)}
-ROOT = Path("/app/output/.magazine/stock-v1")
+ROOT = Path("/app/output/.magazine/stock-v2")
 
 
 async def history(factory):
@@ -23,6 +23,20 @@ async def history(factory):
     seen, _ = await recommendation_history(publisher)
     recent = await recent_titles(publisher)
     async with factory() as session:
+        seen["cached"] = {}
+        rows = await session.execute(select(ChannelPost.id, ChannelPost.media_type, ChannelPost.tmdb_id)
+                                    .where(ChannelPost.post_type == "premiere",
+                                           ChannelPost.status == "generation_failed"))
+        for post_id, kind, ident in rows:
+            path = Path(f"/app/output/autonomous_shorts/gen_{post_id}/trailer_hd.mp4")
+            if path.is_file() and kind in ("movie", "tv"):
+                seen["cached"].setdefault((kind, ident), []).append(path)
+                seen[kind].discard(ident)
+        for kind, ident in await session.execute(select(ChannelPost.media_type, ChannelPost.tmdb_id)
+                                               .where(ChannelPost.status != "generation_failed",
+                                                      ChannelPost.post_type.in_(("premiere", "evening_recommendation")))):
+            if kind in ("movie", "tv"):
+                seen[kind].add(ident)
         pairs = await session.execute(select(TrackedItem.media_type, TrackedItem.tmdb_id, func.count())
                                       .group_by(TrackedItem.media_type, TrackedItem.tmdb_id))
         seen["followers"] = {(kind, ident): count for kind, ident, count in pairs}
@@ -131,7 +145,7 @@ def fill(seen, recent, requested=None, count=1):
             targets.sort(key=lambda pair: pair[0] != requested)
         m.writer.budget()
         blocked, _ = m.blocked()
-        failed = {mode for mode in SLOTS if "mode:"+mode in blocked}
+        failed = {mode for mode in SLOTS if "stock-v2:"+mode in blocked}
         for mode, day in targets:
             if (mode, day) in filled or mode in failed:
                 continue
@@ -148,12 +162,12 @@ def fill(seen, recent, requested=None, count=1):
                 m.prepare(folder, mode, dict(seen, target=day), recent, today)
                 if not (folder/"magazine.json").is_file():
                     failed.add(mode)
-                    m.reject("mode:"+mode, 2)
+                    m.reject("stock-v2:"+mode, 2)
                     continue
                 data = json.loads((folder/"magazine.json").read_text(encoding="utf8"))
                 if not valid(day, mode, folder, data, seen, recent, max(day, today)):
                     failed.add(mode)
-                    m.reject("mode:"+mode, 2)
+                    m.reject("stock-v2:"+mode, 2)
                     continue
                 reserve_item(data, seen, recent)
                 filled.add((mode, day))
