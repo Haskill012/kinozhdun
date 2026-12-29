@@ -447,6 +447,80 @@ def check_bed(path, *, concat=False):
     return float(20*np.log10(np.sqrt(np.mean(rms**2))))
 
 
+def verify_mix(path, voice, bed, duration=None):
+    """Verify the encoded mix and the exact ducked bed branch before it is kept.
+
+    ``bed`` is rendered from the same sidechain filter that feeds the final
+    mix. This proves that the soundtrack survived ducking while the narrator
+    was speaking, that it recovers in pauses, and that the narrator dominates
+    without clipping. All checks use decoded PCM, not metadata or guesses.
+    """
+    import numpy as np
+    rate = 8000
+
+    def decode(item):
+        raw = ff("-i", item, "-map", "0:a:0", "-vn", "-ac", "1", "-ar", str(rate),
+                 "-f", "f32le", "-")
+        return np.frombuffer(raw, dtype="<f4")
+
+    try:
+        final = decode(path)
+        narrator = decode(voice)
+        ducked = decode(bed)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise ShortTrailer("Итоговый микс не читается как аудио") from exc
+    if not (np.isfinite(final).all() and np.isfinite(narrator).all() and np.isfinite(ducked).all()):
+        raise ShortTrailer("Итоговый микс содержит недопустимые отсчёты звука")
+    total = min(len(final), round(float(duration or len(final) / rate) * rate))
+    if total < rate:
+        raise ShortTrailer("Итоговый микс слишком короткий для звуковой проверки")
+    peak = float(np.max(np.abs(final[:total])))
+    if peak > .999:
+        raise ShortTrailer(f"Итоговый микс перегружен (peak {peak:.3f})")
+
+    block = rate // 20  # 50 ms
+    blocks = total // block
+    if blocks < 4:
+        raise ShortTrailer("Недостаточно аудиоданных для проверки микса")
+    used = blocks * block
+
+    def blocks_rms(samples):
+        missing = max(0, used - len(samples))
+        padded = np.pad(samples[:used], (0, missing))
+        return np.sqrt(np.mean(padded.reshape(blocks, block) ** 2, axis=1))
+
+    voice_blocks = blocks_rms(narrator)
+    final_blocks = blocks_rms(final)
+    bed_blocks = blocks_rms(ducked)
+    top = float(np.percentile(voice_blocks, 95))
+    active = voice_blocks > max(.0015, top * .04)
+    if active.sum() / 20 < .30:
+        raise ShortTrailer("В итоговом миксе не найден голос диктора")
+    pauses = ~active
+    if not pauses.any():
+        raise ShortTrailer("В итоговом миксе нет паузы для проверки фонового звука")
+
+    # Quantiles tolerate natural loudness changes while refusing an absent or
+    # permanently over-ducked bed.
+    bed_under_voice = float(np.percentile(bed_blocks[active], 75))
+    bed_in_pauses = float(np.percentile(bed_blocks[pauses], 75))
+    voice_in_final = float(np.median(final_blocks[active]))
+    final_in_pauses = float(np.percentile(final_blocks[pauses], 75))
+    if bed_under_voice < .00316 or bed_in_pauses < .00316 or final_in_pauses < .00316:
+        raise ShortTrailer("Итоговый микс: фоновый звук не слышен под речью или в паузах")
+    if bed_in_pauses < bed_under_voice * 1.05:
+        raise ShortTrailer("Итоговый микс: фон не приглушается во время речи")
+    if voice_in_final < max(.01, bed_under_voice * 1.6):
+        raise ShortTrailer("Итоговый микс: голос диктора не преобладает над фоном")
+
+    return {
+        "bed_under_voice_db": round(float(20 * np.log10(bed_under_voice)), 2),
+        "bed_in_pauses_db": round(float(20 * np.log10(bed_in_pauses)), 2),
+        "final_voice_db": round(float(20 * np.log10(voice_in_final)), 2),
+        "peak_db": round(float(20 * np.log10(max(peak, 1e-9))), 2),
+    }
+
+
 def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
             guide=False, score=None, series=False, frames=None, logo=None, rating=None,
             starts=None, section=None, notes=(), focus=None, year=None, genre=None, analysis=None, compact=False):
@@ -520,7 +594,8 @@ def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
                "loudnorm=I=-16:TP=-2:LRA=7,aresample=48000,apad,asplit=2[voice][key];"
                f"[0:a]volume={gain:.5f}[bed];"
                "[bed][key]sidechaincompress=threshold=0.035:ratio=4:attack=12:release=180[duck];"
-               f"[duck][voice]amix=inputs=2:duration=first:normalize=0,afade=t=out:st={duration-.32}:d=0.32,"
+               "[duck]asplit=2[duckmix][bedcheck];"
+               f"[duckmix][voice]amix=inputs=2:duration=first:normalize=0,afade=t=out:st={duration-.32}:d=0.32,"
                "alimiter=limit=0.93[a];"
                "[0:v]scale=1080:1920,setsar=1,fps=30,tpad=stop_mode=clone:stop_duration=1[back];"
                "[back][2:v]overlay=0:0[brand];[brand][3:v]overlay=0:1140:eof_action=pass")
@@ -537,6 +612,11 @@ def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
                         "-filter_complex_threads", "3", "-filter_complex", mix, "-map", "[picture]", "-map", "[a]",
                         "-t", str(duration), "-c:v", "libx264", "-preset", "veryfast", "-crf", "19",
                         "-threads", "4", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000",
-                        "-movflags", "+faststart", "final.mp4"], cwd=work, input=subtitles, check=True, timeout=300)
+                        "-movflags", "+faststart", "final.mp4",
+                        "-map", "[bedcheck]", "-t", str(duration), "-vn", "-c:a", "pcm_s16le",
+                        "-ar", "48000", "-ac", "1", "bed-check.wav"],
+                       cwd=work, input=subtitles, check=True, timeout=300)
         ff("-xerror", "-i", work / "final.mp4", "-f", "null", "-")
+        levels = verify_mix(work / "final.mp4", voice, work / "bed-check.wav", duration)
+        logging.getLogger(__name__).info("Final mix verified: %s", levels)
         (work / "final.mp4").replace(target)

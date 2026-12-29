@@ -152,8 +152,7 @@ def test_discovery_without_local_media(monkeypatch, tmp_path):
         if path == "movie/343":
             return row
         if path == "movie/343/videos":
-            return dict(results=[dict(official=True, site="YouTube", type="Trailer", key=k)
-                                 for k in ("abcdefghijk","xxxxxxxxxxx")])
+            return dict(results=[dict(official=True, site="YouTube", type="Trailer", key="xxxxxxxxxxx")])
         return {}
     class Downloader:
         def __init__(self, opts):
@@ -164,7 +163,8 @@ def test_discovery_without_local_media(monkeypatch, tmp_path):
             pass
         def extract_info(self, url, download):
             assert not download
-            return dict(id=url[-11:],title="Trailer (No Music)" if url.endswith("x") else "Trailer")
+            return dict(id=url[-11:], title="Official Trailer", artist="Композитор", track="Main Theme",
+                        formats=[dict(acodec="mp4a.40.2", vcodec="avc1.640028")])
     def download(url, path, format_selector):
         assert url.endswith("xxxxxxxxxxx") and format_selector == HD_TRAILER_FORMAT
         assert "+ba" in format_selector
@@ -186,13 +186,17 @@ def test_discovery_without_local_media(monkeypatch, tmp_path):
     assert lib.premiere_source("movie",343,tmp_path).read_bytes() == b"test"
 
 
-def test_metadata_requires_explicit_label():
-    from bot.services.shorts_library import has_original_effects
-    assert has_original_effects(dict(title="Тизер — без музыки"))
-    assert has_original_effects(dict(description="Audio: Dialogue Only"))
-    assert not has_original_effects(dict(title="Official Trailer"))
-    assert not has_original_effects(dict(title="Трейлер (без музыки)",track="theme"))
-    assert not has_original_effects(dict(title="Trailer | no music credits listed"))
+def test_metadata_does_not_gate_actual_sound():
+    from bot.services.shorts_library import classify_metadata, has_original_effects
+    music = dict(title="Official Trailer", artist="Композитор", track="Main Theme", album="OST",
+                 formats=[dict(acodec="mp4a.40.2", vcodec="avc1.640028")])
+    assert has_original_effects(music)
+    assert classify_metadata(music) == "music_tags"
+    assert has_original_effects(dict(title="Official Trailer"))
+    assert classify_metadata(dict(title="Official Trailer")) == "unknown"
+    assert classify_metadata(dict(title="Тизер — без музыки")) == "music_free_label"
+    assert not has_original_effects(dict(title="Official Trailer",
+                                         formats=[dict(acodec="none", vcodec="avc1.640028")]))
 
 
 def test_cached_trailer_not_removed_on_failure(tmp_path, monkeypatch):

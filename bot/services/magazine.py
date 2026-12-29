@@ -520,11 +520,21 @@ def build(work, mode, seen, recent, today):
         note("трейлеров")
         try:
             if isinstance(url, str) and url.startswith("https://"):
-                from .shorts_library import fetch
+                from .shorts_library import fetch, REASON_LABELS
                 with TemporaryDirectory(dir=work) as tmp:
                     trailer = Path(tmp)/"source.mp4"
-                    if not fetch(url, trailer):
+                    outcome = fetch(url, trailer)
+                    metadata = getattr(outcome, "metadata", "")
+                    if metadata:
+                        note("метаданные: " + {
+                            "unknown": "музыка не указана",
+                            "music_tags": "указана музыка",
+                            "music_free_label": "заявлено без музыки",
+                        }.get(metadata, metadata))
+                    if not outcome:
                         note("неподходящих или недоступных дорожек")
+                        code = getattr(outcome, "reason", "source_unavailable")
+                        note("исходники: " + REASON_LABELS.get(code, code))
                         continue
                     result = render(item, trailer, work, today)
             else:
@@ -535,7 +545,8 @@ def build(work, mode, seen, recent, today):
             LOG.warning("Magazine %s skipped TMDB %s (%s)", mode, item["id"],
                         str(exc)[:120] if isinstance(exc, ValueError) else type(exc).__name__)
             if isinstance(exc, director.ShortTrailer):
-                note("мало чистых кадров")
+                note("некачественный итоговый звук" if "микс" in str(exc).casefold()
+                     else "мало чистых кадров")
                 reject("26s:"+str(url), 168)
             else:
                 note("отказов редактора" if "script" in str(exc).lower() else "ошибок производства")

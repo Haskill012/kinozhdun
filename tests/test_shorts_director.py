@@ -50,6 +50,36 @@ def test_export_ducks_trailer_during_speech(tmp_path, monkeypatch, guide):
     assert amplitude(7, 440) > .01
 
 
+def _write_audio(path, values):
+    import wave
+    with wave.open(str(path), "wb") as output:
+        output.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+        output.writeframes((values * 32767).astype("<i2").tobytes())
+
+
+def test_verify_mix_requires_real_ducked_background_and_dominant_voice(tmp_path):
+    import numpy as np
+    seconds = np.arange(4 * 48000) / 48000
+    speaking = (seconds >= 1) & (seconds < 2.5)
+    voice = np.where(speaking, .22 * np.sin(2*np.pi*1000*seconds), 0)
+    bed = np.where(speaking, .02, .05) * np.sin(2*np.pi*440*seconds)
+    voice_file, bed_file, final_file = tmp_path/"voice.wav", tmp_path/"bed.wav", tmp_path/"final.wav"
+    _write_audio(voice_file, voice)
+    _write_audio(bed_file, bed)
+    _write_audio(final_file, voice + bed)
+    levels = d.verify_mix(final_file, voice_file, bed_file, 4)
+    assert levels["bed_in_pauses_db"] > levels["bed_under_voice_db"]
+    assert levels["final_voice_db"] > levels["bed_under_voice_db"]
+
+    _write_audio(final_file, voice)
+    with pytest.raises(d.ShortTrailer, match="фоновый звук"):
+        d.verify_mix(final_file, voice_file, bed_file, 4)
+
+    _write_audio(final_file, bed)
+    with pytest.raises(d.ShortTrailer, match="голос диктора"):
+        d.verify_mix(final_file, voice_file, bed_file, 4)
+
+
 def test_vasily_block_timing_and_cache(tmp_path):
     import wave
     calls = []
