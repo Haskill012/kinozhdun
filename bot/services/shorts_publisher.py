@@ -641,8 +641,11 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
                 except ShortTrailer:
                     continue
         else:
-            logger.warning("Нет исходника с проверенным звуком для поста #%s", post.id)
-            return None
+            from .shorts_library import premiere_source
+            trailer_raw = await asyncio.to_thread(premiere_source, post.media_type, post.tmdb_id, work_dir)
+            if trailer_raw is None:
+                logger.warning("Нет исходника с проверенным звуком для поста #%s", post.id)
+                return None
 
         trailer_dur = self.get_media_duration(trailer_raw)
         if trailer_dur < 5.0:

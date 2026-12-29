@@ -135,3 +135,73 @@ def test_short_narration_keeps_natural_speed():
 def test_premiere_invite_does_not_repeat_date():
     options = m.compatible_endings(m.INVITES, "Премьера 21 января.")
     assert options and all("премье" not in line for line in options)
+
+
+def test_discovery_without_local_media(monkeypatch, tmp_path):
+    from bot.services import shorts_library as lib
+    from bot.services.premiere_trailer import HD_TRAILER_FORMAT
+    import yt_dlp
+    today = date(2026,12,29)
+    row = dict(id=343, title="Морской ветер", overview="Новый фильм о море. "*12,
+               original_language="ru", vote_count=15, release_date="2027-01-01",
+               production_companies=[dict(name="Кино")])
+    def tmdb(path, **kwargs):
+        if path == "discover/movie":
+            assert kwargs["primary_release_date.lte"] == "2027-03-29"
+            return {"results":[row]}
+        if path == "movie/343":
+            return row
+        if path == "movie/343/videos":
+            return dict(results=[dict(official=True, site="YouTube", type="Trailer", key=k)
+                                 for k in ("abcdefghijk","xxxxxxxxxxx")])
+        return {}
+    class Downloader:
+        def __init__(self, opts):
+            assert opts["skip_download"]
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+        def extract_info(self, url, download):
+            assert not download
+            return dict(id=url[-11:],title="Trailer (No Music)" if url.endswith("x") else "Trailer")
+    def download(url, path, format_selector):
+        assert url.endswith("xxxxxxxxxxx") and format_selector == HD_TRAILER_FORMAT
+        assert "+ba" in format_selector
+        path.write_bytes(b"test")
+        return True
+    def render(item, trailer, work, today):
+        assert trailer.read_bytes() == b"test"
+        return item
+    monkeypatch.setattr(lib,"index",lambda:{})
+    monkeypatch.setattr(m.video,"tmdb",tmdb)
+    monkeypatch.setattr(m.video,"download_trailer",download)
+    monkeypatch.setattr(yt_dlp,"YoutubeDL",Downloader)
+    monkeypatch.setattr(m.director,"check_bed",lambda *a: -18)
+    monkeypatch.setattr(m,"render",render)
+    monkeypatch.setenv("SHORTS_USAGE_DB",str(tmp_path/"budget.db"))
+    result = m.build(tmp_path, "premiere", {"tv":set(),"movie":set()},set(),today)
+    assert result["id"] == 343
+    assert not list(tmp_path.rglob("*.mp4"))
+    assert lib.premiere_source("movie",343,tmp_path).read_bytes() == b"test"
+
+
+def test_metadata_requires_explicit_label():
+    from bot.services.shorts_library import has_original_effects
+    assert has_original_effects(dict(title="Тизер — без музыки"))
+    assert has_original_effects(dict(description="Audio: Dialogue Only"))
+    assert not has_original_effects(dict(title="Official Trailer"))
+    assert not has_original_effects(dict(title="Трейлер (без музыки)",track="theme"))
+    assert not has_original_effects(dict(title="Trailer | no music credits listed"))
+
+
+def test_cached_trailer_not_removed_on_failure(tmp_path, monkeypatch):
+    path = tmp_path/"source.mp4"
+    path.write_bytes(b"source")
+    monkeypatch.setattr(m,"candidates",lambda *a:[(dict(id=2,media_type="tv"),path)])
+    def skip(*args):
+        raise m.director.ShortTrailer("too short")
+    monkeypatch.setattr(m,"render",skip)
+    monkeypatch.setenv("SHORTS_USAGE_DB",str(tmp_path/"budget.db"))
+    assert not m.build(tmp_path,"news",{},set(),date.today())
+    assert path.read_bytes() == b"source"

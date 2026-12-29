@@ -134,19 +134,19 @@ def candidates(mode, seen, recent, today):
     from shared.audience import exclusion_reason
     from .evening_delivery import franchise
     keys, titles = blocked()
-    from .shorts_library import index
+    from .shorts_library import index, discover
     target = seen.get("target", today)
     feeds = list(sources(mode, target))
     ranked = []
     library = index()
     for key, paths in seen.get("cached", {}).items():
         library.setdefault(key, []).extend(paths)
+    for key in discover(feeds, seen, recent, titles, keys):
+        library.setdefault(key, [])
     for (kind, ident), paths in library.items():
         if ident in seen[kind] or not any(k == kind for k, _ in feeds):
             continue
         links = [p for p in paths if "26s:"+str(p) not in keys]
-        if not links:
-            continue
         try:
             info = video.tmdb(f"{kind}/{ident}", language="ru-RU", append_to_response="credits,translations")
             title = info.get("name" if kind == "tv" else "title") or ""
@@ -178,12 +178,21 @@ def candidates(mode, seen, recent, today):
                 continue
             item = dict(info, title=title, media_type=kind, event=event, studio=studio,
                         premiere=mode == "premiere", release=release)
+            if not links:
+                urls = video.trailer_urls(kind, item, str(today))
+                links = list(islice((u for u in urls if "online:"+u not in keys
+                                     and "26s:"+u not in keys), 3))
+                if not links:
+                    reject(f"catalog:{kind}:{ident}", 12)
+                    continue
             weight = score(info, days, seen.get("followers", {}).get((kind, ident), 0),
                            min(20, 12+len(links)*4), kind != seen.get("last"))
             ranked.append((priority, -weight, item, links))
         except (ValueError, RuntimeError, KeyError, OSError, TypeError):
             LOG.warning("Skipping unavailable TMDB item %s", ident)
-    for _, _, item, links in sorted(ranked, key=lambda x: x[:2]):
+    LOG.info("Shorts %s: %d ranked titles, %d external sources", mode, len(ranked),
+             sum(isinstance(link, str) for *_, links in ranked for link in links))
+    for _, _, item, links in sorted(ranked, key=lambda x: (x[0], isinstance(x[3][0], str), x[1])):
         for path in links:
             yield item, path
 
@@ -509,9 +518,17 @@ def build(work, mode, seen, recent, today):
         if key in tried:
             continue
         note("трейлеров")
-        trailer = Path(url)
         try:
-            result = render(item, trailer, work, today)
+            if isinstance(url, str) and url.startswith("https://"):
+                from .shorts_library import fetch
+                with TemporaryDirectory(dir=work) as tmp:
+                    trailer = Path(tmp)/"source.mp4"
+                    if not fetch(url, trailer):
+                        note("неподходящих или недоступных дорожек")
+                        continue
+                    result = render(item, trailer, work, today)
+            else:
+                result = render(item, Path(url), work, today)
             LOG.info("Magazine %s ready: %s", mode, item["title"])
             return result
         except Exception as exc:
@@ -528,6 +545,7 @@ def build(work, mode, seen, recent, today):
                 break
             if attempts >= 6:
                 break
+    LOG.info("Shorts %s: no export, %s", mode, stats)
     return None
 
 

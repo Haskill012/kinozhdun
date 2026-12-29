@@ -147,7 +147,7 @@ def test_stage_no_publish(tmp_path, monkeypatch, mode):
                 event=m.upcoming(returning(),DAY) if mode=="news" else None)
     monkeypatch.setattr(m,"candidates",lambda *a:[(item,"https://www.youtube.com/watch?v=abcdefghijk")])
     monkeypatch.setattr(m.video,"speech_kit",lambda *a,**kw:bytes(12*96000))
-    monkeypatch.setattr(m.video,"download_trailer",lambda *a,**kw:True)
+    monkeypatch.setattr("bot.services.shorts_library.fetch", lambda *a,**kw:True)
     folder = tmp_path/"slot"
     for _ in range(2):
         m.prepare(folder,mode,{},set(),DAY)
