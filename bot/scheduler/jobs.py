@@ -239,11 +239,13 @@ async def daily_shorts_job(
     label = {"news": "Продолжение", "story": "Кино на вечер"}.get(edition, "Премьера")
     slot = datetime.now(ZoneInfo("Europe/Moscow")).strftime("%d.%m %H:%M МСК")
     post = None
+    publisher = None
+    from bot.services.shorts_writer import enabled
     reason = "нет готового ролика после отбора и проверки качества"
     logger.info("Запуск шортса %s, %s", label, slot)
     try:
         publisher = ChannelPublisher(session_factory, settings, bot, tmdb_client=tmdb_client)
-        from bot.services.shorts_writer import enabled
+        publisher.short_reason = None
         from bot.services import shorts_stock as stock
         has_stock = any(stock.ROOT.glob("*/*/magazine.json"))
         if not enabled() and not has_stock:
@@ -296,13 +298,16 @@ async def daily_shorts_job(
         if getattr(post, "status", None) != "published":
             from bot.services.shorts_writer import budget
             used, cap, *_ = budget()
+            if getattr(publisher, "short_reason", None):
+                reason = publisher.short_reason
             if used >= cap:
                 reason = f"исчерпан лимит сценариев {used}/{cap}, подходящий запас закончился"
             elif not enabled():
                 reason = "DeepSeek или режиссёр недоступен, подходящий запас закончился"
             if post is not None:
                 reason = f"пост №{post.id}, статус {post.status}"
-            await alert(bot, settings, f"{slot} · {label}. Публикация не подтверждена — {reason}.")
+            await alert(bot, settings, f"{slot} · {label}. Публикация не подтверждена — {reason}. "
+                        f"Сценарии за месяц — {used}/{cap}.")
 
 
 async def trailer_subtitles_job(bot: Bot, session_factory, settings: Settings) -> None:

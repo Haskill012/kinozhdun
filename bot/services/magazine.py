@@ -158,9 +158,9 @@ def candidates(mode, seen, recent, today):
                 pool.append((order, kind, ident))
         ranked = []
         # Interleave feeds so that returning shows cannot crowd out film franchises.
-        if mode in ("news", "premiere"):
-            pool = [entry for pair in zip_longest(
-                *( [r for r in pool if r[0] == i] for i in range(len(feeds)))) for entry in pair if entry]
+        if mode in ("news", "premiere", "fresh"):
+            groups = [[r for r in pool if r[0] == i] for i in range(len(feeds))]
+            pool = [entry for pair in zip_longest(*groups) for entry in pair if entry]
         for order, kind, ident in pool[:30]:
             try:
                 info = video.tmdb(f"{kind}/{ident}", language="ru-RU", append_to_response="credits,translations")
@@ -272,6 +272,34 @@ def ending_issues(lines):
     return issues
 
 
+def valid_invite(line):
+    return (isinstance(line, str) and 8 <= len(line.split()) <= 18
+            and "кинождун" in line.casefold()
+            and re.search(r"\bподпи(шись|шитесь|сывайся|сывайтесь)\b", line, re.I)
+            and re.search("новин|премьер|новы[ех]|выход", line, re.I)
+            and re.search("совет|рекоменд|подскаж|подбер|посмотр|подбор|выбрать", line, re.I)
+            and not ending_issues([line]))
+
+
+def spare_invites(used):
+    openings = ("Ищешь кино на вечер?", "Что посмотреть после работы?", "Ждёшь свежих сериалов?",
+                "Любишь смотреть кино?", "Хочешь первым узнавать о релизах?", "Выбираешь фильм на выходные?",
+                "Следишь за большим кино?", "Нужны идеи для киновечера?", "Чем занять вечер?",
+                "Что включить сегодня?", "Любишь открывать незнакомые фильмы?", "Не знаешь, что включить?",
+                "Планируешь вечер у экрана?", "Что добавить в список?", "Любишь обсуждать фильмы?",
+                "Уже выбрал сериал?", "Смотришь фильмы с друзьями?", "Какой фильм выбрать?",
+                "Собираешься в кино?", "Ищешь интересный сериал?", "Любишь кино по вечерам?",
+                "Что посмотреть в выходные?", "Ждёшь продолжения любимой истории?", "Хочешь больше кино?",
+                "Готов к следующей истории?", "Есть время на фильм?", "Подбираешь кино для двоих?",
+                "Хочешь открыть новый жанр?", "Давно не был в кино?", "Часто смотришь сериалы?",
+                "Ищешь истории для всей семьи?", "Нравится следить за релизами?", "Что в планах на вечер?")
+    endings = ("Подпишись на КиноЖдун ради премьер и рекомендаций.",
+               "КиноЖдун подскажет, что посмотреть, и напомнит о премьерах. Подписывайся!",
+               "Подписывайся на КиноЖдун за новинками и советами.")
+    return [f"{start} {endings[i%3]}" for i, start in enumerate(openings)
+            if " ".join(writer.tokens(start)[:3]) not in used and valid_invite(f"{start} {endings[i%3]}")]
+
+
 def invite_options(history):
     used = {tuple(writer.tokens(old[-1])[:3]) for old in history if old}
     options = [line for line in INVITES if tuple(writer.tokens(line)[:3]) not in used]
@@ -311,9 +339,10 @@ def editorial(facts):
                               {"used_openings": data["used_openings"]})
         calls.append(usage)
         options = [line.strip() for line in variants.get("invites", []) if isinstance(line, str)
-                   and 10 <= len(line.split()) <= 14 and "кинождун" in line.casefold()
+                   and valid_invite(line)
                    and " ".join(writer.tokens(line)[:3]) not in data["used_openings"]]
-        data["invite"] = next(iter(options), "")
+    options.extend(spare_invites(data["used_openings"]))
+    data["invite"] = next(iter(options), "")
     task = """Выбери самый цепкий достоверный заход из finalists и сразу расскажи историю.
     Пиши по-русски для устной речи, 85–92 слова ВСЕГО, с учётом date_line и подписки.
     Рассчитай объём: примерно 60 слов на хук и пересказ, 12–16 на титры и 10–12 на подписку.
@@ -351,8 +380,12 @@ def editorial(facts):
             if draft.get("verified") is not True:
                 raise ValueError("Удали неподтверждённые детали и повторы")
             beats = list(draft["beats"])
-            if data["invite"] and beats and "подпи" in beats[-1]["speech"].casefold():
-                beats[-1] = dict(speech=data["invite"], shot="wide", tone="warm")
+            if data["invite"] and beats:
+                invite = dict(speech=data["invite"], shot="wide", tone="warm")
+                if "подпи" in beats[-1]["speech"].casefold() or "кинождун" in beats[-1]["speech"].casefold():
+                    beats[-1] = invite
+                else:
+                    beats.append(invite)
             if facts.get("date_line"):
                 beats.insert(-1, dict(speech=facts["date_line"], shot="wide", tone="warm"))
             validate(beats, facts)
@@ -370,7 +403,7 @@ def editorial(facts):
             return beats, calls
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             data["errors"] = str(error)
-            if "повтор" in str(error) or "подпис" in str(error) or "финал" in str(error):
+            if any(term in str(error) for term in ("повтор", "подпис", "финал", "подпиш", "выгоды")):
                 if options:
                     options.pop(0)
                 data["invite"] = next(iter(options), "")
@@ -451,13 +484,18 @@ def build(work, mode, seen, recent, today):
             LOG.warning("Monthly script limit reached %s/%s", used, cap)
             return None
     attempts = 0
+    stats = seen.setdefault("diagnostics", {})
+    def note(key):
+        stats[key] = stats.get(key, 0)+1
     for item, url in islice(candidates(mode, seen, recent, today), 42):
         key = (item.get("media_type"), item["id"])
         if key in tried:
             continue
+        note("трейлеров")
         trailer = work/(url[-11:] + ".mp4")
         try:
             if not video.download_trailer(url, trailer, format_selector="bv[height>=1080][height<=2160][vcodec!^=av01]"):
+                note("ошибок загрузки")
                 reject(url, 6)
                 continue
             result = render(item, trailer, work, today)
@@ -467,8 +505,10 @@ def build(work, mode, seen, recent, today):
             LOG.warning("Magazine %s skipped TMDB %s (%s)", mode, item["id"],
                         str(exc)[:120] if isinstance(exc, ValueError) else type(exc).__name__)
             if isinstance(exc, director.ShortTrailer):
+                note("мало чистых кадров")
                 reject(url, 168)
             else:
+                note("отказов редактора" if "script" in str(exc).lower() else "ошибок производства")
                 tried.add(key)
                 attempts += 1
             if "Monthly script limit reached" in str(exc):

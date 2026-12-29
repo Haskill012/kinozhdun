@@ -85,3 +85,12 @@ def test_story_distribution():
     today = date(2026,12,29)
     votes = [next(m.sources("story", today+timedelta(days=i)))[1]["vote_count.gte"] for i in range(10)]
     assert [votes.count(v) for v in (5,30,80,120)] == [4,3,2,1]
+
+
+def test_invitation_repairs():
+    assert not m.valid_invite("Введи название в КиноЖдун и узнай о новых сериалах.")
+    assert not m.valid_invite("Подпишись на КиноЖдун и следи за новинками каждый день.")
+    options = m.spare_invites([])
+    assert len(options) > writer.HISTORY_SIZE
+    assert all(m.valid_invite(line) for line in options)
+    assert len({tuple(writer.tokens(line)[:3]) for line in options}) == len(options)

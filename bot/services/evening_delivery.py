@@ -111,10 +111,12 @@ async def publish_evening_short(publisher, prepared=None, *, reserved=None, manu
             from .shorts_stock import take
             mode = "fresh" if edition == "morning" else edition
             stock = await asyncio.to_thread(take, mode, seen, recent, today)
-            if not stock and mode == "news":
+            if not stock and mode in ("news", "story"):
                 stock = await asyncio.to_thread(take, "fresh", seen, recent, today)
+            fallback = False
             if stock:
                 reserved, data = stock
+                fallback = "_fresh" in reserved.parent.name
                 logger.info("Используем проверенный запас %s", reserved.name)
             else:
                 if not enabled():
@@ -122,10 +124,11 @@ async def publish_evening_short(publisher, prepared=None, *, reserved=None, manu
                 data = await asyncio.to_thread(magazine.build, work, mode, seen, recent, today)
                 if not data and mode == "news":
                     data = await asyncio.to_thread(magazine.build, work, "fresh", seen, recent, today)
-                if not data and mode == "story":
-                    stock = await asyncio.to_thread(take, "fresh", seen, recent, today)
-                    if stock:
-                        reserved, data = stock
+                if not data:
+                    stats = seen.get("diagnostics", {})
+                    publisher.short_reason = (", ".join(f"{k} — {v}" for k, v in stats.items())
+                                              or "нет подходящих кандидатов с доступным трейлером")
+                    return None
                 if not data or not await asyncio.to_thread(magazine.still_valid, data, today):
                     return None
                 reserved = reserved or work
@@ -206,10 +209,12 @@ async def publish_evening_short(publisher, prepared=None, *, reserved=None, manu
         os.replace(staged, short_root / f"{kind}_{tmdb_id}_0_evening_{post.id}.mp4")
         async with publisher.session_factory() as session:
             result = await Repository(session).get_channel_post(post.id)
-        if (edition in ("news", "morning") and card.get("edition") == "story"
+        if (edition and (fallback or edition in ("news", "morning")) and card.get("edition") == "story"
                 and result and result.status == "published"):
             from .shorts_alerts import alert
-            await alert(publisher.bot, settings, f"Опубликована свежая замена «{title}» вместо основной рубрики.")
+            from .shorts_stock import count_remaining
+            remaining = await count_remaining(publisher.session_factory)
+            await alert(publisher.bot, settings, f"Опубликована свежая замена «{title}». В запасе {remaining} роликов.")
         return result
 
 

@@ -81,6 +81,19 @@ def take(mode, seen, recent, today):
     return None
 
 
+async def count_remaining(factory):
+    seen, recent = await history(factory)
+    today = datetime.now(m.MSK).date()
+    def count():
+        total = 0
+        for day, mode, folder, data in entries():
+            if valid(day, mode, folder, data, seen, recent, max(today, day)):
+                reserve_item(data, seen, recent)
+                total += 1
+        return total
+    return await asyncio.to_thread(count)
+
+
 def reserve_item(data, seen, recent):
     item = data["item"]
     seen[item["media_type"]].add(item["id"])
@@ -106,7 +119,12 @@ def fill(seen, recent, requested=None, count=1):
                 continue
             if valid(day, mode, folder, data, seen, recent, max(day, today)):
                 reserve_item(data, seen, recent)
-                if (mode, day) in targets:
+                # Carry unused backups forward without producing a fourth copy at midnight.
+                if mode == "fresh":
+                    target = next((t for t in targets if t[0] == mode and t not in filled), None)
+                    if target:
+                        filled.add(target)
+                elif (mode, day) in targets:
                     filled.add((mode, day))
         LOG.info("Stock %s/12", len(filled))
         if requested in SLOTS:
