@@ -297,6 +297,12 @@ def invite_options(history):
     return options, [" ".join(key) for key in sorted(used)]
 
 
+def compatible_endings(options, date_line):
+    if not date_line:
+        return options
+    return [line for line in options if not ending_issues([date_line, line])]
+
+
 def editorial(facts):
     edition = facts["edition"]
     direction = {
@@ -333,6 +339,7 @@ def editorial(facts):
                    and valid_invite(line)
                    and " ".join(writer.tokens(line)[:3]) not in data["used_openings"]]
     options.extend(spare_invites(data["used_openings"]))
+    options = compatible_endings(options, facts.get("date_line"))
     data["invite"] = next(iter(options), "")
     task = """Выбери самый цепкий достоверный заход из finalists и сразу расскажи историю.
     Пиши по-русски для устной речи, 85–92 слова ВСЕГО, с учётом date_line и подписки.
@@ -382,6 +389,10 @@ def editorial(facts):
                     beats.append(invite)
             if facts.get("date_line"):
                 beats.insert(-1, dict(speech=facts["date_line"], shot="wide", tone="warm"))
+                for option in options:
+                    if not ending_issues([b["speech"] for b in beats[-3:-1]]+[option]):
+                        beats[-1] = dict(speech=option, shot="wide", tone="warm")
+                        break
             validate(beats, facts)
             audit, usage = ask("""Ты корректор устной русской речи. Проверь готовый текст,
             включая финал. Отметь только конкретные ошибки: кальки, бессмысленные сочетания,

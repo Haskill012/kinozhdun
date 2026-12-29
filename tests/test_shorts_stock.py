@@ -130,3 +130,8 @@ def test_short_narration_keeps_natural_speed():
     assert m.director.speech_length(clips, compact=True) is clips
     with pytest.raises(ValueError):
         m.director.speech_length(clips)
+
+
+def test_premiere_invite_does_not_repeat_date():
+    options = m.compatible_endings(m.INVITES, "Премьера 21 января.")
+    assert options and all("премье" not in line for line in options)

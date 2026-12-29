@@ -139,7 +139,8 @@ def fill(seen, recent, requested=None, count=1):
             targets.sort(key=lambda pair: pair[0] != requested)
         m.writer.budget()
         blocked, _ = m.blocked()
-        failed = {mode for mode in SLOTS if "audio-short:"+mode in blocked}
+        # Suppress periodic churn, but allow an explicit batch after correcting editorial errors.
+        failed = {mode for mode in SLOTS if count == 1 and "audio-short:"+mode in blocked}
         for mode, day in targets:
             if (mode, day) in filled or mode in failed:
                 continue
