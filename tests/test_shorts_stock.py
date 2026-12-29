@@ -123,3 +123,10 @@ def test_library_matching(tmp_path, monkeypatch):
     assert mapping["movie",17] == [paths[0]]
     assert mapping["tv",17] == [paths[1]]
     assert not any(paths[2] in files for files in mapping.values())
+
+
+def test_short_narration_keeps_natural_speed():
+    clips = [bytes(12*96000), bytes(13*96000)]
+    assert m.director.speech_length(clips, compact=True) is clips
+    with pytest.raises(ValueError):
+        m.director.speech_length(clips)

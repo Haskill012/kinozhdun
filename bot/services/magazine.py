@@ -144,7 +144,7 @@ def candidates(mode, seen, recent, today):
     for (kind, ident), paths in library.items():
         if ident in seen[kind] or not any(k == kind for k, _ in feeds):
             continue
-        links = [p for p in paths if str(p) not in keys]
+        links = [p for p in paths if "26s:"+str(p) not in keys]
         if not links:
             continue
         try:
@@ -202,8 +202,9 @@ def validate(beats, facts):
         lines.append(line)
     text = " ".join(lines)
     count = len(text.split())
-    if not 80 <= count <= 100:
-        raise ValueError(f"Сейчас {count} слов. Нужно 80–100 слов вместе с призывом.")
+    low, high = (48, 60) if facts.get("compact") else (76, 100)
+    if not low <= count <= high:
+        raise ValueError(f"Сейчас {count} слов. Нужно {low}–{high} слов вместе с призывом.")
     if len(lines[0].split()) > 14:
         raise ValueError("Сократи первую реплику до 14 слов")
     quoted_title = re.compile(r'[«"]' + re.escape(facts["title"]) + r'[»"]', re.I)
@@ -357,6 +358,9 @@ def editorial(facts):
     Исключи повторы слов, корней и мыслей в соседних предложениях, особенно в последних трёх.
     У каждой фразы shot (face,action,dark,wide), tone (quiet,tense,warm,urgent,curious).
     JSON {"beats":[{"speech":"текст","shot":"face","tone":"quiet"}]}."""
+    if facts.get("compact"):
+        task = task.replace("85–92", "51–55").replace("примерно 60 слов на хук и пересказ, 12–16 на титры",
+                    "примерно 32 слова на хук и пересказ, 6 на титры")
     draft, usage = ask(task, data)
     calls.append(usage)
     for _ in range(5):
@@ -402,10 +406,11 @@ def editorial(facts):
                 data["errors"] += " Удали фразу про ставки или порядок. Назови действие героя из overview."
             if "Сейчас " in data["errors"]:
                 count = sum(len(beat["speech"].split()) for beat in beats)
-                if count < 80:
-                    data["errors"] += f" Вставь в пересказ ещё {88-count} слов отдельным предложением из описания."
+                goal = 54 if facts.get("compact") else 86
+                if count < goal:
+                    data["errors"] += f" Вставь в пересказ ещё {goal-count} слов отдельным предложением из описания."
                 else:
-                    data["errors"] += f" Вычеркни из пересказа {count-90} слов, оставь титры и финал."
+                    data["errors"] += f" Вычеркни из пересказа {count-goal} слов, оставь титры и финал."
             LOG.warning("Проверка %s: %.240s", facts["title"], error)
     raise ValueError("Rejected magazine script: " + data["errors"])
 
@@ -429,10 +434,18 @@ def render(item, trailer, work, today):
     framing = {}
     director.check_bed(trailer)
     shots = director.analyze(trailer, magazine=True, framing=framing)
-    director.continuous_parts(shots, 30)
+    compact = False
+    try:
+        director.continuous_parts(shots, 35)
+    except director.ShortTrailer:
+        director.continuous_parts(shots, 26)
+        compact = True
     facts = dict(title=item["title"], overview=item["overview"], edition=mode, format=item["media_type"], **story_facts(item))
     for field in ("cast", "directors", "creators", "required_names"):
         facts[field] = [name for name in facts.get(field, []) if re.search("[А-Яа-яЁё]", name)]
+    facts["compact"] = compact
+    if compact:
+        facts["required_names"] = facts["required_names"][:1]
     if event and "collection" in event:
         facts.update(movie_sequel=True, date_line=dated_line("Премьера", date.fromisoformat(event["day"])))
     elif event:
@@ -443,7 +456,7 @@ def render(item, trailer, work, today):
     beats = writer.reviewed(facts, editor=editorial)
     speak = director.narration(video.speech_kit)
     clips = speak(beats)
-    options = dict(section=SECTIONS[mode], rating=rating_for(item, today),
+    options = dict(compact=compact, section=SECTIONS[mode], rating=rating_for(item, today),
                    analysis=(shots, framing), **details(item))
     target = work/"video.mp4"
     director.produce(trailer, item["title"], beats, target, synth=clips, **options)
@@ -495,7 +508,7 @@ def build(work, mode, seen, recent, today):
                         str(exc)[:120] if isinstance(exc, ValueError) else type(exc).__name__)
             if isinstance(exc, director.ShortTrailer):
                 note("мало чистых кадров")
-                reject(str(url), 168)
+                reject("26s:"+str(url), 168)
             else:
                 note("отказов редактора" if "script" in str(exc).lower() else "ошибок производства")
                 tried.add(key)

@@ -31,12 +31,6 @@ async def history(factory):
             path = Path(f"/app/output/autonomous_shorts/gen_{post_id}/trailer_hd.mp4")
             if path.is_file() and kind in ("movie", "tv"):
                 seen["cached"].setdefault((kind, ident), []).append(path)
-                seen[kind].discard(ident)
-        for kind, ident in await session.execute(select(ChannelPost.media_type, ChannelPost.tmdb_id)
-                                               .where(ChannelPost.status != "generation_failed",
-                                                      ChannelPost.post_type.in_(("premiere", "evening_recommendation")))):
-            if kind in ("movie", "tv"):
-                seen[kind].add(ident)
         pairs = await session.execute(select(TrackedItem.media_type, TrackedItem.tmdb_id, func.count())
                                       .group_by(TrackedItem.media_type, TrackedItem.tmdb_id))
         seen["followers"] = {(kind, ident): count for kind, ident, count in pairs}
@@ -145,7 +139,7 @@ def fill(seen, recent, requested=None, count=1):
             targets.sort(key=lambda pair: pair[0] != requested)
         m.writer.budget()
         blocked, _ = m.blocked()
-        failed = {mode for mode in SLOTS if "stock-v2:"+mode in blocked}
+        failed = {mode for mode in SLOTS if "audio-short:"+mode in blocked}
         for mode, day in targets:
             if (mode, day) in filled or mode in failed:
                 continue
@@ -162,12 +156,12 @@ def fill(seen, recent, requested=None, count=1):
                 m.prepare(folder, mode, dict(seen, target=day), recent, today)
                 if not (folder/"magazine.json").is_file():
                     failed.add(mode)
-                    m.reject("stock-v2:"+mode, 2)
+                    m.reject("audio-short:"+mode, 2)
                     continue
                 data = json.loads((folder/"magazine.json").read_text(encoding="utf8"))
                 if not valid(day, mode, folder, data, seen, recent, max(day, today)):
                     failed.add(mode)
-                    m.reject("stock-v2:"+mode, 2)
+                    m.reject("audio-short:"+mode, 2)
                     continue
                 reserve_item(data, seen, recent)
                 filled.add((mode, day))

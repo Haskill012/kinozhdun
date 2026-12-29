@@ -363,12 +363,13 @@ def plan(shots, beats, ends):
     return parts
 
 
-def speech_length(clips):
+def speech_length(clips, compact=False):
     """Keep the narrator's pitch when adjusting a slightly slow or fast delivery."""
     duration = sum(map(len, clips)) / 96000
-    if 34.55 <= duration <= 44.55:
+    low, high = (23.6, 25.1) if compact else (34.55, 44.55)
+    if low <= duration <= high:
         return clips
-    speed = duration / (44 if duration > 44.55 else 35)
+    speed = duration / (high if duration > high else low)
     if not .85 <= speed <= 1.17:
         raise ValueError(f"Requires shorter narration: {duration:.1f}s")
     pcm = subprocess.run([encoder(), "-v", "error", "-f", "s16le", "-ar", "48000", "-ac", "1",
@@ -448,7 +449,7 @@ def check_bed(path, *, concat=False):
 
 def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
             guide=False, score=None, series=False, frames=None, logo=None, rating=None,
-            starts=None, section=None, notes=(), focus=None, year=None, genre=None, analysis=None):
+            starts=None, section=None, notes=(), focus=None, year=None, genre=None, analysis=None, compact=False):
     from . import shorts_titles
     from .scenora_guide import DURATION, tracking_frames
     source, target = source.resolve(), target.resolve()
@@ -458,7 +459,7 @@ def produce(source, title, beats, target, *, synth=None, rate="+8%", exclude=(),
         text = " ".join(b["speech"] for b in beats)
         if synth:
             voice = work / "voice.wav"
-            words = dub(beats, voice, speech_length(synth) if isinstance(synth, list) and not starts else synth)
+            words = dub(beats, voice, speech_length(synth, compact) if isinstance(synth, list) and not starts else synth)
         else:
             words = asyncio.run(speech(text, voice, rate))
         duration = words[-1][0] + words[-1][1] + .45

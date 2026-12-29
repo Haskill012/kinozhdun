@@ -36,12 +36,20 @@ EVENING = "evening_recommendation"
 async def recommendation_history(publisher):
     async with publisher.session_factory() as session:
         rows = await session.execute(
-            select(ChannelPost.media_type, ChannelPost.tmdb_id, ChannelPost.post_type)
+            select(ChannelPost.media_type, ChannelPost.tmdb_id, ChannelPost.post_type,
+                   ChannelPost.status, ChannelPost.published_at, ChannelPost.air_date)
             .where(ChannelPost.tmdb_id.isnot(None), ChannelPost.post_type.in_((EVENING, "premiere")))
         )
         seen = {"movie": set(), "tv": set()}
         counts = Counter()
-        for kind, tmdb_id, post_type in rows:
+        today = date.today()
+        for kind, tmdb_id, post_type, status, published, release in rows:
+            # A month-old announcement can become a post-release review exactly once.
+            if (post_type == "premiere" and status == "published" and published and release
+                    and published.date() < release <= today and (today - published.date()).days >= 30):
+                continue
+            if post_type == "premiere" and status == "generation_failed":
+                continue
             if kind in seen:
                 seen[kind].add(tmdb_id)
                 if post_type == EVENING:
